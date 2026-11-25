@@ -188,19 +188,33 @@ _MODEL_DIR = os.path.join(os.path.dirname(__file__), "local_models", "multilingu
 _TOKENIZER = None
 _TRANSFORMER_MODEL = None
 
+def _require_dense_rag() -> bool:
+    return os.getenv("REQUIRE_DENSE_RAG", "false").lower() in ("true", "1", "yes")
+
 def get_embedding_pipeline():
     """Lazy-loads the local multilingual MiniLM model and tokenizer as a thread-safe singleton."""
     global _TOKENIZER, _TRANSFORMER_MODEL
     if _TOKENIZER is None or _TRANSFORMER_MODEL is None:
-        if os.path.exists(_MODEL_DIR):
-            try:
-                tok = AutoTokenizer.from_pretrained(_MODEL_DIR, local_files_only=True)
-                mod = AutoModel.from_pretrained(_MODEL_DIR, local_files_only=True)
-                mod.eval()
-                _TOKENIZER = tok
-                _TRANSFORMER_MODEL = mod
-            except Exception as e:
-                print(f"[RAG Embedder] Warning: Could not load local model from {_MODEL_DIR}: {e}")
+        if not os.path.exists(_MODEL_DIR):
+            msg = (
+                f"[RAG Embedder] Local embedding model directory not found: {_MODEL_DIR}. "
+                "Run 'python scripts/download_models.py' or copy 'local_models/multilingual_minilm'."
+            )
+            if _require_dense_rag():
+                raise RuntimeError(msg)
+            print(f"Warning: {msg}")
+            return _TOKENIZER, _TRANSFORMER_MODEL
+        try:
+            tok = AutoTokenizer.from_pretrained(_MODEL_DIR, local_files_only=True)
+            mod = AutoModel.from_pretrained(_MODEL_DIR, local_files_only=True)
+            mod.eval()
+            _TOKENIZER = tok
+            _TRANSFORMER_MODEL = mod
+        except Exception as e:
+            msg = f"[RAG Embedder] Could not load local model from {_MODEL_DIR}: {e}"
+            if _require_dense_rag():
+                raise RuntimeError(msg) from e
+            print(f"Warning: {msg}")
     return _TOKENIZER, _TRANSFORMER_MODEL
 
 def compute_embedding(text: str) -> Optional[List[float]]:

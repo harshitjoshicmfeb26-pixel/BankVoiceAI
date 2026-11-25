@@ -1,0 +1,44 @@
+# Git & editor metadata
+.git/
+.gitignore
+.vscode/
+.idea/
+
+# Python environments & caches
+venv/
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Secrets & environment files (injected at runtime via docker-compose)
+.env
+.env.*
+!.env.template
+!.env.aws.template
+
+# Local databases, logs & media
+banking.db
+*.db
+*.sqlite
+*.sqlite3
+*.log
+token_usage.log
+voices/
+*.wav
+*.mp3
+*.webm
+*.mp4
+
+# Heavy local model directory (mounted persistently at runtime)
+local_models/
+
+# Local docs & test artifacts not needed in runtime image
+*.md
+test_*.py
+demo_banking_queries.py
+inspect_db.py
+migrate_db.py
+deploy/nginx/
+deploy/certs/

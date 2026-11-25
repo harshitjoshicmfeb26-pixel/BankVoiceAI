@@ -1,0 +1,53 @@
+services:
+  db:
+    build:
+      context: .
+      dockerfile: Dockerfile.db
+    container_name: nidhivani-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.aws}
+      POSTGRES_DB: ${POSTGRES_DB:-banking}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    # Do NOT expose PostgreSQL port 5432 publicly; internal bridge network only
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-banking}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: nidhivani-app
+    restart: unless-stopped
+    env_file:
+      - .env.aws
+    environment:
+      HF_HOME: /app/.cache/huggingface
+      REQUIRE_DENSE_RAG: "true"
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      # Bind only to loopback so public traffic goes through the HTTPS reverse proxy
+      - "127.0.0.1:8001:8001"
+    volumes:
+      - ./local_models:/app/local_models
+      - hf_cache:/app/.cache/huggingface
+      - voices_data:/app/voices
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8001/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+volumes:
+  postgres_data:
+  hf_cache:
+  voices_data:
