@@ -10,6 +10,7 @@ from langchain_core.messages import HumanMessage, AIMessage
 
 from database import get_db_session
 from models import UserTable, TransactionTable, FixedDepositTable
+from transfers import execute_transfer
 from assistant import (
     client,
     current_user_var,
@@ -189,9 +190,8 @@ async def chat_endpoint(
                             session.commit()
 
                         if verify_credential(entered_mpin, db_user.mpin, on_success_callback=save_mpin_hash):
-                            # MPIN is correct! Reset failure counter and complete the transfer.
+                            # MPIN is correct! Reset failure counter and complete the transfer atomically.
                             reset_mpin_failures(session, username)
-                            db_user = session.exec(select(UserTable).where(UserTable.username == username)).first()
                             tx_info = pending_transfers[username]
                             del pending_transfers[username]
                             
@@ -201,76 +201,23 @@ async def chat_endpoint(
                             source = tx_info["source_account"]
                             
                             try:
-                                db_sender = db_user
-                                db_recipient = session.exec(select(UserTable).where(UserTable.username == recipient_uname)).first()
-                                
-                                if not db_recipient:
-                                    raise Exception("Recipient not found during execution.")
-                                    
-                                # Double-check balance
-                                sender_balance = getattr(db_sender, f"{source}_balance")
-                                if sender_balance < amount:
-                                    raise Exception(f"Insufficient funds in your {source} account. Current balance is ₹{sender_balance:.2f}.")
-
-                                # Security Rule: Enforce voice transfer limits at execution gate
-                                if amount > 10000.0:
-                                    raise Exception("Voice-initiated fund transfers are strictly capped at ₹10,000 per transaction.")
-
-                                today_prefix = datetime.datetime.now().strftime("%Y-%m-%d")
-                                recent_voice_txs = session.exec(
-                                    select(TransactionTable).where(
-                                        TransactionTable.username == username,
-                                        TransactionTable.type.ilike("debit"),
-                                        TransactionTable.date.like(f"{today_prefix}%")
-                                    )
-                                ).all()
-                                voice_spent = sum(
-                                    t.amount for t in recent_voice_txs
-                                    if (t.channel and t.channel.lower() == "voice") or ("(via voice)" in (t.description or "").lower())
-                                )
-                                if voice_spent + amount > 25000.0:
-                                    remaining_quota = max(0.0, 25000.0 - voice_spent)
-                                    raise Exception(
-                                        f"Daily voice transfer limit of ₹25,000 exceeded. Already transferred ₹{voice_spent:,.2f} today. Remaining daily allowance: ₹{remaining_quota:,.2f}."
-                                    )
-                                
-                                # Update balances
-                                setattr(db_sender, f"{source}_balance", sender_balance - amount)
-                                db_recipient.savings_balance += amount
-                                
-                                # Insert transaction records
-                                now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
-                                
-                                sender_tx = TransactionTable(
-                                    username=username,
-                                    date=now_str,
-                                    type="Debit",
+                                result = execute_transfer(
+                                    session=session,
+                                    sender_username=username,
+                                    recipient_username=recipient_uname,
                                     amount=amount,
-                                    description=f"Transfer to {recipient_name} (via Voice)",
-                                    category="Transfers",
-                                    channel="Voice"
+                                    source_account=source,
+                                    channel="voice",
                                 )
-                                recipient_tx = TransactionTable(
-                                    username=recipient_uname,
-                                    date=now_str,
-                                    type="Credit",
+                                response_text = get_translated_message(
+                                    "transfer_success",
+                                    effective_language,
                                     amount=amount,
-                                    description=f"Received from {db_sender.name} (via Voice)",
-                                    category="Transfers",
-                                    channel="Voice"
+                                    recipient_name=result["recipient_name"],
+                                    source=source,
+                                    new_balance=result["new_balance"],
                                 )
-                                
-                                session.add_all([db_sender, db_recipient, sender_tx, recipient_tx])
-                                session.commit()
-                                
-                                # Force session refresh
-                                session.expire_all()
-                                
-                                new_balance = getattr(db_sender, f"{source}_balance")
-                                response_text = get_translated_message("transfer_success", effective_language, amount=amount, recipient_name=recipient_name, source=source, new_balance=new_balance)
-                                
                             except Exception as e:
-                                session.rollback()
                                 response_text = get_translated_message("transfer_failed", effective_language, error=str(e))
                                 
                             resp = {

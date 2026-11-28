@@ -1,0 +1,209 @@
+import datetime
+from typing import Dict
+
+from sqlalchemy import text
+from sqlmodel import Session, select
+
+from models import TransactionTable, UserTable
+
+MAX_IMPS_PER_TX = 200000.0
+MAX_IMPS_DAILY_LIMIT = 500000.0
+MAX_VOICE_PER_TX = 10000.0
+MAX_VOICE_DAILY_LIMIT = 25000.0
+
+_ALLOWED_SOURCE_ACCOUNTS = {
+    "savings": "savings_balance",
+    "checking": "checking_balance",
+}
+
+
+class TransferError(Exception):
+    """Domain error raised when a transfer violates business or balance rules."""
+
+
+class InsufficientFundsError(TransferError):
+    """Raised when the sender lacks sufficient funds in the selected account."""
+
+
+def _credit_recipient(session: Session, recipient_username: str, amount: float) -> None:
+    """Atomically credits the recipient's savings_balance inside the active transaction."""
+    res = session.execute(
+        text('UPDATE "user" SET savings_balance = savings_balance + :amt WHERE username = :recipient'),
+        {"amt": amount, "recipient": recipient_username},
+    )
+    if res.rowcount != 1:
+        raise TransferError("Recipient not found during execution.")
+
+
+def execute_transfer(
+    session: Session,
+    sender_username: str,
+    recipient_username: str,
+    amount: float,
+    source_account: str,
+    channel: str,
+) -> Dict[str, object]:
+    """
+    Executes a fund transfer inside a single atomic PostgreSQL transaction:
+      1. Locks sender row with SELECT ... FOR UPDATE.
+      2. Re-checks per-tx and daily limits for the channel under the lock.
+      3. Debits sender with a conditional UPDATE ... WHERE balance >= amount RETURNING.
+      4. Credits recipient's savings_balance.
+      5. Inserts debit and credit TransactionTable rows.
+      6. Commits once, or rolls back completely on any error.
+    """
+    sender_clean = (sender_username or "").lower().strip()
+    recipient_clean = (recipient_username or "").lower().strip()
+    source = (source_account or "").lower().strip()
+    channel_norm = (channel or "web").lower().strip()
+
+    if sender_clean == recipient_clean:
+        raise TransferError("Cannot transfer money to yourself.")
+    if amount <= 0:
+        raise TransferError("Transfer amount must be positive.")
+    if source not in _ALLOWED_SOURCE_ACCOUNTS:
+        raise TransferError("Invalid source account. Choose savings or checking.")
+
+    try:
+        # 1. Lock sender row for the duration of this transaction
+        sender = session.exec(
+            select(UserTable).where(UserTable.username == sender_clean).with_for_update()
+        ).first()
+        if not sender:
+            raise TransferError("Sender not found.")
+
+        recipient = session.exec(
+            select(UserTable).where(UserTable.username == recipient_clean)
+        ).first()
+        if not recipient:
+            raise TransferError(
+                "Recipient not found during execution." if channel_norm == "voice" else "Recipient not found."
+            )
+
+        # 2. Re-check channel limits after acquiring the sender row lock
+        today_prefix = datetime.datetime.now().strftime("%Y-%m-%d")
+        recent_debits = session.exec(
+            select(TransactionTable).where(
+                TransactionTable.username == sender_clean,
+                TransactionTable.type.ilike("debit"),
+                TransactionTable.date.like(f"{today_prefix}%"),
+            )
+        ).all()
+
+        if channel_norm == "voice":
+            if amount > MAX_VOICE_PER_TX:
+                raise TransferError(
+                    "Voice-initiated fund transfers are strictly capped at ₹10,000 per transaction."
+                )
+            voice_spent = sum(
+                t.amount
+                for t in recent_debits
+                if (t.channel and t.channel.lower() == "voice")
+                or ("(via voice)" in (t.description or "").lower())
+            )
+            if voice_spent + amount > MAX_VOICE_DAILY_LIMIT:
+                remaining_quota = max(0.0, MAX_VOICE_DAILY_LIMIT - voice_spent)
+                raise TransferError(
+                    f"Daily voice transfer limit of ₹25,000 exceeded. Already transferred ₹{voice_spent:,.2f} today. "
+                    f"Remaining daily allowance: ₹{remaining_quota:,.2f}."
+                )
+        else:
+            if amount > MAX_IMPS_PER_TX:
+                raise TransferError(
+                    f"Transfer amount exceeds maximum per-transaction limit of ₹{MAX_IMPS_PER_TX:,.2f}."
+                )
+            daily_spent = sum(t.amount for t in recent_debits)
+            if daily_spent + amount > MAX_IMPS_DAILY_LIMIT:
+                remaining = max(0.0, MAX_IMPS_DAILY_LIMIT - daily_spent)
+                raise TransferError(
+                    f"Daily IMPS transfer limit of ₹{MAX_IMPS_DAILY_LIMIT:,.2f} exceeded. "
+                    f"You have already transferred ₹{daily_spent:,.2f} today. "
+                    f"Remaining daily allowance: ₹{remaining:,.2f}."
+                )
+
+        # 3. Conditional atomic debit (whitelisted column literals only)
+        if source == "savings":
+            debit_stmt = text(
+                'UPDATE "user" SET savings_balance = savings_balance - :amt '
+                'WHERE username = :sender AND savings_balance >= :amt '
+                'RETURNING savings_balance'
+            )
+        else:
+            debit_stmt = text(
+                'UPDATE "user" SET checking_balance = checking_balance - :amt '
+                'WHERE username = :sender AND checking_balance >= :amt '
+                'RETURNING checking_balance'
+            )
+
+        new_balance = session.execute(
+            debit_stmt, {"amt": amount, "sender": sender_clean}
+        ).scalar_one_or_none()
+
+        if new_balance is None:
+            current_balance = getattr(sender, _ALLOWED_SOURCE_ACCOUNTS[source])
+            if channel_norm == "voice":
+                raise InsufficientFundsError(
+                    f"Insufficient funds in your {source} account. Current balance is ₹{current_balance:.2f}."
+                )
+            acct_label = "Checking" if source == "checking" else "Savings"
+            raise InsufficientFundsError(f"Insufficient funds in {acct_label} account.")
+
+        # 4. Credit recipient savings_balance
+        _credit_recipient(session, recipient_clean, amount)
+
+        # 5. Insert ledger rows preserving existing per-channel formatting
+        now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+        if channel_norm == "voice":
+            sender_tx = TransactionTable(
+                username=sender_clean,
+                date=now_str,
+                type="Debit",
+                amount=amount,
+                description=f"Transfer to {recipient.name} (via Voice)",
+                category="Transfers",
+                channel="Voice",
+            )
+            recipient_tx = TransactionTable(
+                username=recipient_clean,
+                date=now_str,
+                type="Credit",
+                amount=amount,
+                description=f"Received from {sender.name} (via Voice)",
+                category="Transfers",
+                channel="Voice",
+            )
+        else:
+            sender_tx = TransactionTable(
+                username=sender_clean,
+                description=f"Transfer to {recipient.name}",
+                category="Transfer",
+                type="debit",
+                amount=amount,
+                date=now_str,
+            )
+            recipient_tx = TransactionTable(
+                username=recipient_clean,
+                description=f"Transfer from {sender.name}",
+                category="Transfer",
+                type="credit",
+                amount=amount,
+                date=now_str,
+            )
+
+        session.add(sender_tx)
+        session.add(recipient_tx)
+
+        # 6. Single atomic commit
+        sender_name = sender.name
+        recipient_name = recipient.name
+        session.commit()
+        session.expire_all()
+
+        return {
+            "new_balance": float(new_balance),
+            "recipient_name": recipient_name,
+            "sender_name": sender_name,
+        }
+    except Exception:
+        session.rollback()
+        raise
