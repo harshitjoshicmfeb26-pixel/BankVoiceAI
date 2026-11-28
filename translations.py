@@ -22,6 +22,11 @@ def get_translated_message(key: str, lang: str, **kwargs) -> str:
             "hi-in": "अमान्य एमपीआईएन के बहुत अधिक प्रयास। स्थानांतरण रद्द कर दिया गया है, और सुरक्षा के लिए आपको लॉग आउट किया जा रहा है।",
             "mr-in": "अनेक अमान्य एमपीआयएनचे प्रयत्न. हस्तांतरण रद्द केले गेले आहे, आणि सुरक्षेसाठी आपल्याला लॉग आउट केले जात आहे."
         },
+        "mpin_locked": {
+            "en-in": "Too many incorrect MPIN attempts. Transfers are temporarily locked for security. Please try again in {minutes} minutes.",
+            "hi-in": "अमान्य एमपीआईएन के बहुत अधिक प्रयास। सुरक्षा के लिए स्थानांतरण अस्थायी रूप से लॉक कर दिया गया है। कृपया {minutes} मिनट बाद पुनः प्रयास करें।",
+            "mr-in": "अनेक अमान्य एमपीआयएनचे प्रयत्न. सुरक्षेसाठी हस्तांतरण तात्पुरते लॉक केले आहे. कृपया {minutes} मिनिटांनंतर पुन्हा प्रयत्न करा."
+        },
         "incorrect_mpin": {
             "en-in": "Incorrect MPIN. You have {remaining_attempts} {attempt_word} remaining. Please try again, or say 'cancel' to abort the transfer.",
             "hi-in": "गलत एमपीआईएन। आपके पास {remaining_attempts} {attempt_word} शेष हैं। कृपया पुन: प्रयास करें, या रद्द करने के लिए 'cancel' कहें।",

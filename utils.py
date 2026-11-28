@@ -1,10 +1,12 @@
 import re
+import math
 import jwt
 import datetime
 import os
 import logging
 from typing import Optional
 from fastapi import HTTPException, Header, Depends
+from sqlalchemy import text
 from sqlmodel import Session, select
 from models import UserTable, TransactionTable, FixedDepositTable
 from database import get_db_session
@@ -206,6 +208,109 @@ def verify_credential(entered_val: str, stored_val: str, on_success_callback=Non
         return True
         
     return False
+
+
+# ==========================================
+# SHARED MPIN LOCKOUT HELPERS
+# ==========================================
+MPIN_MAX_FAILURES = 5
+MPIN_LOCK_MINUTES = 15
+
+
+def is_mpin_locked(user) -> tuple[bool, int]:
+    """
+    Returns (is_locked, seconds_remaining).
+    Treats a missing or expired mpin_locked_until timestamp as unlocked.
+    """
+    locked_until_str = getattr(user, "mpin_locked_until", None)
+    if not user or not locked_until_str:
+        return False, 0
+
+    try:
+        locked_until = datetime.datetime.fromisoformat(locked_until_str)
+    except ValueError:
+        return False, 0
+
+    if locked_until.tzinfo is None:
+        now = datetime.datetime.now()
+    else:
+        now = datetime.datetime.now(datetime.timezone.utc)
+
+    remaining = (locked_until - now).total_seconds()
+    if remaining <= 0:
+        return False, 0
+    return True, int(math.ceil(remaining))
+
+
+def register_mpin_failure(session: Session, username: str) -> int:
+    """
+    Atomically increments failed_mpin_attempts in PostgreSQL/SQL.
+    If new value >= MPIN_MAX_FAILURES, locks MPIN for MPIN_LOCK_MINUTES and resets counter to 0.
+    Returns the new failure count that triggered this check.
+    """
+    uname = username.lower().strip()
+    new_count = session.execute(
+        text('UPDATE "user" SET failed_mpin_attempts = failed_mpin_attempts + 1 WHERE username = :u RETURNING failed_mpin_attempts'),
+        {"u": uname},
+    ).scalar_one()
+
+    if new_count >= MPIN_MAX_FAILURES:
+        lock_until = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=MPIN_LOCK_MINUTES)).isoformat()
+        session.execute(
+            text('UPDATE "user" SET mpin_locked_until = :lock_until, failed_mpin_attempts = 0 WHERE username = :u'),
+            {"lock_until": lock_until, "u": uname},
+        )
+
+    session.commit()
+    session.expire_all()
+    return int(new_count)
+
+
+def reset_mpin_failures(session: Session, username: str) -> None:
+    """Resets failed_mpin_attempts to 0 and clears mpin_locked_until."""
+    uname = username.lower().strip()
+    session.execute(
+        text('UPDATE "user" SET failed_mpin_attempts = 0, mpin_locked_until = NULL WHERE username = :u'),
+        {"u": uname},
+    )
+    session.commit()
+    session.expire_all()
+
+
+def check_mpin_with_lockout(
+    session: Session,
+    user: UserTable,
+    entered_mpin: str,
+    on_success_callback=None,
+) -> None:
+    """
+    Verifies a user's MPIN with shared per-account lockout enforcement.
+    Raises HTTPException(423) if locked or if this failure triggers a lock,
+    or HTTPException(400, "Incorrect MPIN.") on mismatch.
+    Resets the failure counter on success.
+    """
+    locked, secs_remaining = is_mpin_locked(user)
+    if locked:
+        mins_remaining = max(1, math.ceil(secs_remaining / 60))
+        raise HTTPException(
+            status_code=423,
+            detail=f"Transfers are temporarily locked. Try again in {mins_remaining} minutes.",
+        )
+
+    db_mpin = getattr(user, "mpin", None)
+    if not db_mpin or not verify_credential(entered_mpin, db_mpin, on_success_callback=on_success_callback):
+        new_failures = register_mpin_failure(session, user.username)
+        if new_failures >= MPIN_MAX_FAILURES:
+            refreshed = session.exec(select(UserTable).where(UserTable.username == user.username)).first()
+            _, secs_remaining = is_mpin_locked(refreshed)
+            mins_remaining = max(1, math.ceil(secs_remaining / 60))
+            raise HTTPException(
+                status_code=423,
+                detail=f"Transfers are temporarily locked. Try again in {mins_remaining} minutes.",
+            )
+        raise HTTPException(status_code=400, detail="Incorrect MPIN.")
+
+    reset_mpin_failures(session, user.username)
 
 
 # JWT Configuration

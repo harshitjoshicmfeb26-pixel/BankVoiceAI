@@ -5,13 +5,11 @@ from sqlmodel import Session, select
 from database import get_db_session
 from models import UserTable, TransactionTable
 from schemas import DirectPaymentRequest
+from transfers import MAX_IMPS_DAILY_LIMIT, MAX_IMPS_PER_TX, TransferError, execute_transfer
 
 router = APIRouter()
 
-from utils import get_current_user
-
-MAX_IMPS_PER_TX = 200000.0
-MAX_IMPS_DAILY_LIMIT = 500000.0
+from utils import check_mpin_with_lockout, get_current_user
 
 @router.post("/api/payments/transfer")
 async def direct_transfer_endpoint(
@@ -61,60 +59,26 @@ async def direct_transfer_endpoint(
     if not recipient:
         raise HTTPException(status_code=404, detail="Recipient not found.")
         
-    from utils import verify_credential
     def save_mpin_hash(hashed):
         sender.mpin = hashed
         session.add(sender)
         session.commit()
         
-    if not verify_credential(request.mpin, sender.mpin, on_success_callback=save_mpin_hash):
-        raise HTTPException(status_code=400, detail="Incorrect MPIN.")
-        
-    source = request.source_account.lower().strip()
-    if source == "checking":
-        if sender.checking_balance < request.amount:
-            raise HTTPException(status_code=400, detail="Insufficient funds in Checking account.")
-        sender.checking_balance -= request.amount
-    elif source == "savings":
-        if sender.savings_balance < request.amount:
-            raise HTTPException(status_code=400, detail="Insufficient funds in Savings account.")
-        sender.savings_balance -= request.amount
-    else:
-        raise HTTPException(status_code=400, detail="Invalid source account. Choose savings or checking.")
-        
-    recipient.savings_balance += request.amount
-    
-    # Save both sender and recipient
-    session.add(sender)
-    session.add(recipient)
-    
-    # Record transaction records
-    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
-    
-    # Sender debit
-    sender_tx = TransactionTable(
-        username=sender_username,
-        description=f"Transfer to {recipient.name}",
-        category="Transfer",
-        type="debit",
-        amount=request.amount,
-        date=now_str
-    )
-    # Recipient credit
-    recipient_tx = TransactionTable(
-        username=recipient_username,
-        description=f"Transfer from {sender.name}",
-        category="Transfer",
-        type="credit",
-        amount=request.amount,
-        date=now_str
-    )
-    
-    session.add(sender_tx)
-    session.add(recipient_tx)
-    session.commit()
-    
+    check_mpin_with_lockout(session, sender, request.mpin, on_success_callback=save_mpin_hash)
+
+    try:
+        result = execute_transfer(
+            session=session,
+            sender_username=sender_username,
+            recipient_username=recipient_username,
+            amount=request.amount,
+            source_account=request.source_account,
+            channel="web",
+        )
+    except TransferError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
     return {
         "success": True,
-        "message": f"Successfully transferred ₹{request.amount:.2f} to {recipient.name}."
+        "message": f"Successfully transferred ₹{request.amount:.2f} to {result['recipient_name']}."
     }

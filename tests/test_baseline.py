@@ -187,15 +187,16 @@ def test_jwt_secret_loader_resiliency():
     assert len(proc.stdout.strip()) > 0
 
 
-@pytest.mark.xfail(reason="Fix #1 in phase 1", raises=AssertionError, strict=True)
-def test_voice_transfer_mpin_not_stored_in_chat_history(client):
-    token = _login_alice(client)
-
-    # Initiate voice transfer via send_money tool (avoids offline simulation sim_agent UnboundLocalError)
+def _start_pending_alice_to_bob(amount: float = 100.0) -> None:
     current_user_var.set("alice")
-    init_msg = send_money(recipient="bob", amount=100.0, source_account="savings")
+    init_msg = send_money(recipient="bob", amount=amount, source_account="savings")
     if "alice" not in pending_transfers:
         raise RuntimeError(f"precondition failed: expected pending transfer, got: {init_msg}")
+
+
+def test_voice_transfer_mpin_not_stored_in_chat_history(client):
+    token = _login_alice(client)
+    _start_pending_alice_to_bob(100.0)
 
     # Confirm transfer with MPIN through /api/chat
     confirm_resp = client.post(
@@ -208,8 +209,77 @@ def test_voice_transfer_mpin_not_stored_in_chat_history(client):
     if confirm_resp.json().get("pending_transfer") is not False:
         raise RuntimeError(f"precondition failed: expected pending_transfer=False, got {confirm_resp.json()}")
 
-    # Desired post-fix behaviour: MPIN must NOT remain in chat_histories for alice
     history_contents = [str(msg.content) for msg in chat_histories.get("alice", [])]
     assert all("1111" not in text for text in history_contents), (
         f"MPIN leaked into chat_histories: {history_contents}"
     )
+    assert "[MPIN entered]" in history_contents
+
+
+def test_voice_transfer_wrong_mpin_not_stored_in_chat_history(client):
+    token = _login_alice(client)
+    _start_pending_alice_to_bob(100.0)
+
+    resp = client.post(
+        "/api/chat",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"username": "alice", "message": "9999", "language": "en-in"},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["pending_transfer"] is True
+
+    history_contents = [str(msg.content) for msg in chat_histories.get("alice", [])]
+    assert all("9999" not in text for text in history_contents)
+    assert "[MPIN entered]" in history_contents
+
+
+def test_voice_transfer_spoken_mpin_words_not_stored_in_chat_history(client):
+    token = _login_alice(client)
+    _start_pending_alice_to_bob(100.0)
+
+    resp = client.post(
+        "/api/chat",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"username": "alice", "message": "one one one one", "language": "en-in"},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["pending_transfer"] is False
+
+    history_contents = [str(msg.content) for msg in chat_histories.get("alice", [])]
+    assert all("one one one one" not in text.lower() for text in history_contents)
+    assert all("1111" not in text for text in history_contents)
+    assert "[MPIN entered]" in history_contents
+
+
+def test_non_pin_message_while_transfer_pending_is_stored_normally(client):
+    token = _login_alice(client)
+    _start_pending_alice_to_bob(100.0)
+
+    resp = client.post(
+        "/api/chat",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"username": "alice", "message": "what is this", "language": "en-in"},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["pending_transfer"] is True
+
+    history_contents = [str(msg.content) for msg in chat_histories.get("alice", [])]
+    assert "what is this" in history_contents
+    assert "[MPIN entered]" not in history_contents
+
+
+def test_voice_transfer_confirmation_reply_kept_in_chat_history(client):
+    token = _login_alice(client)
+    _start_pending_alice_to_bob(100.0)
+
+    confirm_resp = client.post(
+        "/api/chat",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"username": "alice", "message": "1111", "language": "en-in"},
+    )
+    assert confirm_resp.status_code == 200
+    reply = confirm_resp.json()["response"]
+
+    history_contents = [str(msg.content) for msg in chat_histories.get("alice", [])]
+    assert reply in history_contents
+    assert "Sent ₹100.00 to Bob Jones" in reply

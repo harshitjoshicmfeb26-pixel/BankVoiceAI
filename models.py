@@ -17,6 +17,8 @@ class UserTable(SQLModel, table=True):
     security_question: Optional[str] = Field(default=None)
     security_answer: Optional[str] = Field(default=None)
     face_image: Optional[str] = Field(default=None)
+    failed_mpin_attempts: int = Field(default=0)
+    mpin_locked_until: Optional[str] = Field(default=None)
 
 
 class TransactionTable(SQLModel, table=True):
