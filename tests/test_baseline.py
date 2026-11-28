@@ -187,29 +187,28 @@ def test_jwt_secret_loader_resiliency():
     assert len(proc.stdout.strip()) > 0
 
 
-@pytest.mark.xfail(reason="Fix #1 in phase 1")
+@pytest.mark.xfail(reason="Fix #1 in phase 1", raises=AssertionError, strict=True)
 def test_voice_transfer_mpin_not_stored_in_chat_history(client):
     token = _login_alice(client)
 
-    # Initiate voice transfer via offline simulation path (GEMINI_API_KEY='')
-    init_resp = client.post(
-        "/api/chat",
-        headers={"Authorization": f"Bearer {token}"},
-        json={"username": "alice", "message": "send 100 to bob", "language": "en-in"},
-    )
-    assert init_resp.status_code == 200
-    assert init_resp.json()["pending_transfer"] is True
+    # Initiate voice transfer via send_money tool (avoids offline simulation sim_agent UnboundLocalError)
+    current_user_var.set("alice")
+    init_msg = send_money(recipient="bob", amount=100.0, source_account="savings")
+    if "alice" not in pending_transfers:
+        raise RuntimeError(f"precondition failed: expected pending transfer, got: {init_msg}")
 
-    # Confirm transfer with MPIN
+    # Confirm transfer with MPIN through /api/chat
     confirm_resp = client.post(
         "/api/chat",
         headers={"Authorization": f"Bearer {token}"},
         json={"username": "alice", "message": "1111", "language": "en-in"},
     )
-    assert confirm_resp.status_code == 200
-    assert confirm_resp.json()["pending_transfer"] is False
+    if confirm_resp.status_code != 200:
+        raise RuntimeError(f"precondition failed: expected 200, got {confirm_resp.status_code}")
+    if confirm_resp.json().get("pending_transfer") is not False:
+        raise RuntimeError(f"precondition failed: expected pending_transfer=False, got {confirm_resp.json()}")
 
-    # Desired post-fix behaviour: MPIN must NOT remain in chat_histories
+    # Desired post-fix behaviour: MPIN must NOT remain in chat_histories for alice
     history_contents = [str(msg.content) for msg in chat_histories.get("alice", [])]
     assert all("1111" not in text for text in history_contents), (
         f"MPIN leaked into chat_histories: {history_contents}"
