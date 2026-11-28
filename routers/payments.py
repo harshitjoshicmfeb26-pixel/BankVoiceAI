@@ -1,5 +1,4 @@
 import datetime
-import math
 from fastapi import APIRouter, HTTPException, Depends
 from sqlmodel import Session, select
 
@@ -9,13 +8,7 @@ from schemas import DirectPaymentRequest
 
 router = APIRouter()
 
-from utils import (
-    MPIN_MAX_FAILURES,
-    get_current_user,
-    is_mpin_locked,
-    register_mpin_failure,
-    reset_mpin_failures,
-)
+from utils import check_mpin_with_lockout, get_current_user
 
 MAX_IMPS_PER_TX = 200000.0
 MAX_IMPS_DAILY_LIMIT = 500000.0
@@ -63,38 +56,17 @@ async def direct_transfer_endpoint(
     sender = session.exec(select(UserTable).where(UserTable.username == sender_username)).first()
     if not sender:
         raise HTTPException(status_code=404, detail="Sender not found.")
-
-    locked, secs_remaining = is_mpin_locked(sender)
-    if locked:
-        mins_remaining = max(1, math.ceil(secs_remaining / 60))
-        raise HTTPException(
-            status_code=423,
-            detail=f"Transfers are temporarily locked. Try again in {mins_remaining} minutes."
-        )
         
     recipient = session.exec(select(UserTable).where(UserTable.username == recipient_username)).first()
     if not recipient:
         raise HTTPException(status_code=404, detail="Recipient not found.")
         
-    from utils import verify_credential
     def save_mpin_hash(hashed):
         sender.mpin = hashed
         session.add(sender)
         session.commit()
         
-    if not verify_credential(request.mpin, sender.mpin, on_success_callback=save_mpin_hash):
-        new_failures = register_mpin_failure(session, sender_username)
-        if new_failures >= MPIN_MAX_FAILURES:
-            sender = session.exec(select(UserTable).where(UserTable.username == sender_username)).first()
-            _, secs_remaining = is_mpin_locked(sender)
-            mins_remaining = max(1, math.ceil(secs_remaining / 60))
-            raise HTTPException(
-                status_code=423,
-                detail=f"Transfers are temporarily locked. Try again in {mins_remaining} minutes."
-            )
-        raise HTTPException(status_code=400, detail="Incorrect MPIN.")
-
-    reset_mpin_failures(session, sender_username)
+    check_mpin_with_lockout(session, sender, request.mpin, on_success_callback=save_mpin_hash)
     sender = session.exec(select(UserTable).where(UserTable.username == sender_username)).first()
     recipient = session.exec(select(UserTable).where(UserTable.username == recipient_username)).first()
         

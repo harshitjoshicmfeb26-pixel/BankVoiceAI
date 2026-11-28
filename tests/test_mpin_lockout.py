@@ -196,3 +196,107 @@ def test_user_can_login_and_read_state_while_locked(client):
     )
     assert state_resp.status_code == 200
     assert state_resp.json()["balances"]["savings"] == pytest.approx(5420.50)
+
+
+def test_reset_face_five_wrong_mpins_lock_account_and_block_transfer(client):
+    token = _login_alice(client)
+
+    for _ in range(4):
+        resp = client.post(
+            "/api/settings/reset-face",
+            headers={"Authorization": f"Bearer {token}"},
+            json={
+                "username": "alice",
+                "security_answer": "Spot",
+                "mpin": "9999",
+                "face_image_base64": "ZmFrZQ==",
+            },
+        )
+        assert resp.status_code == 400
+        assert "Incorrect MPIN" in resp.json()["detail"]
+
+    lock_resp = client.post(
+        "/api/settings/reset-face",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "username": "alice",
+            "security_answer": "Spot",
+            "mpin": "9999",
+            "face_image_base64": "ZmFrZQ==",
+        },
+    )
+    assert lock_resp.status_code == 423
+
+    # Transfer with the CORRECT MPIN is now blocked with 423
+    transfer_resp = _form_transfer(client, token, mpin="1111", amount=100.0)
+    assert transfer_resp.status_code == 423
+
+    with Session(engine) as session:
+        alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
+        assert alice.face_image is None
+        assert alice.savings_balance == pytest.approx(5420.50)
+
+
+def test_reset_voice_and_transfer_form_share_lockout_counter(client):
+    token = _login_alice(client)
+
+    # 2 wrong MPINs on /api/settings/reset-voice
+    for _ in range(2):
+        resp = client.post(
+            "/api/settings/reset-voice",
+            headers={"Authorization": f"Bearer {token}"},
+            json={
+                "username": "alice",
+                "security_answer": "Spot",
+                "mpin": "9999",
+                "new_voice_phrase": "new voice phrase",
+            },
+        )
+        assert resp.status_code == 400
+
+    # 2 wrong MPINs on /api/payments/transfer (4 total)
+    for _ in range(2):
+        assert _form_transfer(client, token, mpin="9999").status_code == 400
+
+    # 5th failure on /api/settings/reset-voice locks the account (423)
+    lock_resp = client.post(
+        "/api/settings/reset-voice",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "username": "alice",
+            "security_answer": "Spot",
+            "mpin": "9999",
+            "new_voice_phrase": "new voice phrase",
+        },
+    )
+    assert lock_resp.status_code == 423
+    assert _form_transfer(client, token, mpin="1111").status_code == 423
+
+    with Session(engine) as session:
+        alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
+        assert alice.voice_passphrase == "my voice is my secure password"
+
+
+def test_reset_voice_correct_mpin_rejected_while_locked(client):
+    token = _login_alice(client)
+
+    for _ in range(4):
+        assert _form_transfer(client, token, mpin="9999").status_code == 400
+    assert _form_transfer(client, token, mpin="9999").status_code == 423
+
+    # Even with correct security_answer and correct MPIN, reset-voice must return 423 and change nothing
+    resp = client.post(
+        "/api/settings/reset-voice",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "username": "alice",
+            "security_answer": "Spot",
+            "mpin": "1111",
+            "new_voice_phrase": "hijacked phrase",
+        },
+    )
+    assert resp.status_code == 423
+
+    with Session(engine) as session:
+        alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
+        assert alice.voice_passphrase == "my voice is my secure password"

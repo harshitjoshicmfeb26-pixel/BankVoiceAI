@@ -262,9 +262,8 @@ async def reset_voice_endpoint(
     if not user:
         raise HTTPException(status_code=404, detail="User not found.")
         
-    from utils import verify_credential
+    from utils import check_mpin_with_lockout, verify_credential
     db_ans = user.security_answer
-    db_mpin = user.mpin
         
     def save_ans_hash(hashed):
         user.security_answer = hashed
@@ -279,8 +278,7 @@ async def reset_voice_endpoint(
     if not db_ans or not verify_credential(request.security_answer, db_ans, on_success_callback=save_ans_hash):
         raise HTTPException(status_code=400, detail="Incorrect security answer.")
         
-    if not db_mpin or not verify_credential(request.mpin, db_mpin, on_success_callback=save_mpin_hash):
-        raise HTTPException(status_code=400, detail="Incorrect MPIN.")
+    check_mpin_with_lockout(session, user, request.mpin, on_success_callback=save_mpin_hash)
         
     user.voice_passphrase = request.new_voice_phrase.strip()
     session.add(user)
@@ -422,9 +420,8 @@ async def reset_face_endpoint(
     if not user:
         raise HTTPException(status_code=404, detail="User not found.")
         
-    from utils import verify_credential
+    from utils import check_mpin_with_lockout, verify_credential
     db_ans = user.security_answer
-    db_mpin = user.mpin
         
     def save_ans_hash(hashed):
         user.security_answer = hashed
@@ -439,8 +436,7 @@ async def reset_face_endpoint(
     if not db_ans or not verify_credential(request.security_answer, db_ans, on_success_callback=save_ans_hash):
         raise HTTPException(status_code=400, detail="Incorrect security answer.")
         
-    if not db_mpin or not verify_credential(request.mpin, db_mpin, on_success_callback=save_mpin_hash):
-        raise HTTPException(status_code=400, detail="Incorrect MPIN.")
+    check_mpin_with_lockout(session, user, request.mpin, on_success_callback=save_mpin_hash)
         
     user.face_image = request.face_image_base64
     session.add(user)

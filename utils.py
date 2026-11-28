@@ -277,6 +277,42 @@ def reset_mpin_failures(session: Session, username: str) -> None:
     session.expire_all()
 
 
+def check_mpin_with_lockout(
+    session: Session,
+    user: UserTable,
+    entered_mpin: str,
+    on_success_callback=None,
+) -> None:
+    """
+    Verifies a user's MPIN with shared per-account lockout enforcement.
+    Raises HTTPException(423) if locked or if this failure triggers a lock,
+    or HTTPException(400, "Incorrect MPIN.") on mismatch.
+    Resets the failure counter on success.
+    """
+    locked, secs_remaining = is_mpin_locked(user)
+    if locked:
+        mins_remaining = max(1, math.ceil(secs_remaining / 60))
+        raise HTTPException(
+            status_code=423,
+            detail=f"Transfers are temporarily locked. Try again in {mins_remaining} minutes.",
+        )
+
+    db_mpin = getattr(user, "mpin", None)
+    if not db_mpin or not verify_credential(entered_mpin, db_mpin, on_success_callback=on_success_callback):
+        new_failures = register_mpin_failure(session, user.username)
+        if new_failures >= MPIN_MAX_FAILURES:
+            refreshed = session.exec(select(UserTable).where(UserTable.username == user.username)).first()
+            _, secs_remaining = is_mpin_locked(refreshed)
+            mins_remaining = max(1, math.ceil(secs_remaining / 60))
+            raise HTTPException(
+                status_code=423,
+                detail=f"Transfers are temporarily locked. Try again in {mins_remaining} minutes.",
+            )
+        raise HTTPException(status_code=400, detail="Incorrect MPIN.")
+
+    reset_mpin_failures(session, user.username)
+
+
 # JWT Configuration
 JWT_SECRET = os.getenv("JWT_SECRET") or os.getenv("SECRET_KEY")
 if not JWT_SECRET or JWT_SECRET in ["super-secret-key-for-bank-voice-ai", "your_jwt_secret_key_here"]:
