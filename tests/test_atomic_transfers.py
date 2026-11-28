@@ -208,3 +208,50 @@ def test_form_and_chat_transfers_preserve_messages_and_ledger_format(client):
         assert web_tx.channel == "Web"
         assert web_tx.category == "Transfer"
         assert web_tx.description == "Transfer to Bob Jones"
+
+
+def test_bidirectional_concurrent_transfers_no_deadlock_20_runs():
+    for iteration in range(20):
+        with Session(engine) as session:
+            session.execute(text("DELETE FROM transaction WHERE username IN ('alice', 'bob')"))
+            alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
+            bob = session.exec(select(UserTable).where(UserTable.username == "bob")).first()
+            alice.savings_balance = 5000.0
+            bob.savings_balance = 3000.0
+            session.add_all([alice, bob])
+            session.commit()
+
+        initial_total = 5000.0 + 3000.0
+        barrier = threading.Barrier(2)
+        results = []
+        errors = []
+        lock = threading.Lock()
+
+        def run_tx(sender_u: str, recip_u: str, amt: float):
+            with Session(engine) as s:
+                barrier.wait(timeout=10)
+                try:
+                    res = execute_transfer(s, sender_u, recip_u, amt, "savings", "web")
+                    with lock:
+                        results.append(res)
+                except Exception as exc:
+                    with lock:
+                        errors.append(exc)
+
+        t1 = threading.Thread(target=run_tx, args=("alice", "bob", 400.0))
+        t2 = threading.Thread(target=run_tx, args=("bob", "alice", 150.0))
+        t1.start()
+        t2.start()
+        t1.join(timeout=15)
+        t2.join(timeout=15)
+        assert not t1.is_alive() and not t2.is_alive()
+
+        assert not errors, f"Iteration {iteration}: unexpected error/deadlock {errors}"
+        assert len(results) == 2, f"Iteration {iteration}: expected 2 successes, got {results}"
+
+        with Session(engine) as session:
+            alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
+            bob = session.exec(select(UserTable).where(UserTable.username == "bob")).first()
+            assert alice.savings_balance == pytest.approx(5000.0 - 400.0 + 150.0)
+            assert bob.savings_balance == pytest.approx(3000.0 + 400.0 - 150.0)
+            assert (alice.savings_balance + bob.savings_balance) == pytest.approx(initial_total)

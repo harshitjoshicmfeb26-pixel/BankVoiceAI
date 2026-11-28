@@ -65,16 +65,21 @@ def execute_transfer(
         raise TransferError("Invalid source account. Choose savings or checking.")
 
     try:
-        # 1. Lock sender row for the duration of this transaction
-        sender = session.exec(
-            select(UserTable).where(UserTable.username == sender_clean).with_for_update()
+        # 1. Lock both sender and recipient rows in deterministic sorted username order
+        first_uname, second_uname = sorted([sender_clean, recipient_clean])
+        first_user = session.exec(
+            select(UserTable).where(UserTable.username == first_uname).with_for_update()
         ).first()
+        second_user = session.exec(
+            select(UserTable).where(UserTable.username == second_uname).with_for_update()
+        ).first()
+        users_by_name = {u.username: u for u in (first_user, second_user) if u is not None}
+
+        sender = users_by_name.get(sender_clean)
         if not sender:
             raise TransferError("Sender not found.")
 
-        recipient = session.exec(
-            select(UserTable).where(UserTable.username == recipient_clean)
-        ).first()
+        recipient = users_by_name.get(recipient_clean)
         if not recipient:
             raise TransferError(
                 "Recipient not found during execution." if channel_norm == "voice" else "Recipient not found."
