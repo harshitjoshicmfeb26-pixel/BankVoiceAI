@@ -72,6 +72,7 @@ async def chat_endpoint(
         user_msg = normalize_spoken_digits(user_msg)
         
         resp = None
+        pin_attempt = False
         # Check if the user wants to cancel the transfer
         if any(cancel_word in user_msg for cancel_word in ["cancel", "abort", "stop", "no"]):
             del pending_transfers[username]
@@ -162,6 +163,7 @@ async def chat_endpoint(
                 # Check if the user entered/said a 4-digit MPIN
                 mpin_match = re.search(r"\b(\d{4})\b", user_msg)
                 if mpin_match:
+                    pin_attempt = True
                     entered_mpin = mpin_match.group(1)
                     
                     # Verify MPIN
@@ -299,7 +301,8 @@ async def chat_endpoint(
                         "language": effective_language
                     }
         if resp:
-            add_to_history(username, request.message, resp["response"])
+            stored_user_message = "[MPIN entered]" if pin_attempt else request.message
+            add_to_history(username, stored_user_message, resp["response"])
             return resp
 
     fallback_to_simulation = False
