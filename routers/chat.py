@@ -1,4 +1,5 @@
 import datetime
+import math
 import re
 import os
 import base64
@@ -19,11 +20,15 @@ from assistant import (
 )
 from agents_graph import agents_graph
 from utils import (
+    MPIN_MAX_FAILURES,
     transliterate_devanagari,
     normalize_spoken_digits,
     get_user_current_state,
     get_current_user,
-    verify_credential
+    verify_credential,
+    is_mpin_locked,
+    register_mpin_failure,
+    reset_mpin_failures,
 )
 from translations import (
     get_translated_message,
@@ -165,132 +170,157 @@ async def chat_endpoint(
                 if mpin_match:
                     pin_attempt = True
                     entered_mpin = mpin_match.group(1)
-                    
-                    # Verify MPIN
-                    def save_mpin_hash(hashed):
-                        db_user.mpin = hashed
-                        session.add(db_user)
-                        session.commit()
 
-                    if verify_credential(entered_mpin, db_user.mpin, on_success_callback=save_mpin_hash):
-                        # MPIN is correct! Complete the transfer.
-                        tx_info = pending_transfers[username]
+                    locked, secs_remaining = is_mpin_locked(db_user)
+                    if locked:
                         del pending_transfers[username]
-                        
-                        recipient_uname = tx_info["recipient_username"]
-                        recipient_name = tx_info["recipient_name"]
-                        amount = tx_info["amount"]
-                        source = tx_info["source_account"]
-                        
-                        try:
-                            db_sender = db_user
-                            db_recipient = session.exec(select(UserTable).where(UserTable.username == recipient_uname)).first()
-                            
-                            if not db_recipient:
-                                raise Exception("Recipient not found during execution.")
-                                
-                            # Double-check balance
-                            sender_balance = getattr(db_sender, f"{source}_balance")
-                            if sender_balance < amount:
-                                raise Exception(f"Insufficient funds in your {source} account. Current balance is ₹{sender_balance:.2f}.")
-
-                            # Security Rule: Enforce voice transfer limits at execution gate
-                            if amount > 10000.0:
-                                raise Exception("Voice-initiated fund transfers are strictly capped at ₹10,000 per transaction.")
-
-                            today_prefix = datetime.datetime.now().strftime("%Y-%m-%d")
-                            recent_voice_txs = session.exec(
-                                select(TransactionTable).where(
-                                    TransactionTable.username == username,
-                                    TransactionTable.type.ilike("debit"),
-                                    TransactionTable.date.like(f"{today_prefix}%")
-                                )
-                            ).all()
-                            voice_spent = sum(
-                                t.amount for t in recent_voice_txs
-                                if (t.channel and t.channel.lower() == "voice") or ("(via voice)" in (t.description or "").lower())
-                            )
-                            if voice_spent + amount > 25000.0:
-                                remaining_quota = max(0.0, 25000.0 - voice_spent)
-                                raise Exception(
-                                    f"Daily voice transfer limit of ₹25,000 exceeded. Already transferred ₹{voice_spent:,.2f} today. Remaining daily allowance: ₹{remaining_quota:,.2f}."
-                                )
-                            
-                            # Update balances
-                            setattr(db_sender, f"{source}_balance", sender_balance - amount)
-                            db_recipient.savings_balance += amount
-                            
-                            # Insert transaction records
-                            now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
-                            
-                            sender_tx = TransactionTable(
-                                username=username,
-                                date=now_str,
-                                type="Debit",
-                                amount=amount,
-                                description=f"Transfer to {recipient_name} (via Voice)",
-                                category="Transfers",
-                                channel="Voice"
-                            )
-                            recipient_tx = TransactionTable(
-                                username=recipient_uname,
-                                date=now_str,
-                                type="Credit",
-                                amount=amount,
-                                description=f"Received from {db_sender.name} (via Voice)",
-                                category="Transfers",
-                                channel="Voice"
-                            )
-                            
-                            session.add_all([db_sender, db_recipient, sender_tx, recipient_tx])
-                            session.commit()
-                            
-                            # Force session refresh
-                            session.expire_all()
-                            
-                            new_balance = getattr(db_sender, f"{source}_balance")
-                            response_text = get_translated_message("transfer_success", effective_language, amount=amount, recipient_name=recipient_name, source=source, new_balance=new_balance)
-                            
-                        except Exception as e:
-                            session.rollback()
-                            response_text = get_translated_message("transfer_failed", effective_language, error=str(e))
-                            
+                        mins_remaining = max(1, math.ceil(secs_remaining / 60))
                         resp = {
-                            "response": response_text,
+                            "response": get_translated_message("mpin_locked", effective_language, minutes=mins_remaining),
                             "state": get_user_current_state(username, session),
                             "pending_transfer": False,
                             "language": effective_language
                         }
                     else:
-                        # Incorrect MPIN
-                        tx_info = pending_transfers[username]
-                        attempts = tx_info.get("attempts", 0) + 1
-                        tx_info["attempts"] = attempts
-                        
-                        if attempts >= 3:
-                            # Cancel the transfer and signal logout
+                        # Verify MPIN
+                        def save_mpin_hash(hashed):
+                            db_user.mpin = hashed
+                            session.add(db_user)
+                            session.commit()
+
+                        if verify_credential(entered_mpin, db_user.mpin, on_success_callback=save_mpin_hash):
+                            # MPIN is correct! Reset failure counter and complete the transfer.
+                            reset_mpin_failures(session, username)
+                            db_user = session.exec(select(UserTable).where(UserTable.username == username)).first()
+                            tx_info = pending_transfers[username]
                             del pending_transfers[username]
+                            
+                            recipient_uname = tx_info["recipient_username"]
+                            recipient_name = tx_info["recipient_name"]
+                            amount = tx_info["amount"]
+                            source = tx_info["source_account"]
+                            
+                            try:
+                                db_sender = db_user
+                                db_recipient = session.exec(select(UserTable).where(UserTable.username == recipient_uname)).first()
+                                
+                                if not db_recipient:
+                                    raise Exception("Recipient not found during execution.")
+                                    
+                                # Double-check balance
+                                sender_balance = getattr(db_sender, f"{source}_balance")
+                                if sender_balance < amount:
+                                    raise Exception(f"Insufficient funds in your {source} account. Current balance is ₹{sender_balance:.2f}.")
+
+                                # Security Rule: Enforce voice transfer limits at execution gate
+                                if amount > 10000.0:
+                                    raise Exception("Voice-initiated fund transfers are strictly capped at ₹10,000 per transaction.")
+
+                                today_prefix = datetime.datetime.now().strftime("%Y-%m-%d")
+                                recent_voice_txs = session.exec(
+                                    select(TransactionTable).where(
+                                        TransactionTable.username == username,
+                                        TransactionTable.type.ilike("debit"),
+                                        TransactionTable.date.like(f"{today_prefix}%")
+                                    )
+                                ).all()
+                                voice_spent = sum(
+                                    t.amount for t in recent_voice_txs
+                                    if (t.channel and t.channel.lower() == "voice") or ("(via voice)" in (t.description or "").lower())
+                                )
+                                if voice_spent + amount > 25000.0:
+                                    remaining_quota = max(0.0, 25000.0 - voice_spent)
+                                    raise Exception(
+                                        f"Daily voice transfer limit of ₹25,000 exceeded. Already transferred ₹{voice_spent:,.2f} today. Remaining daily allowance: ₹{remaining_quota:,.2f}."
+                                    )
+                                
+                                # Update balances
+                                setattr(db_sender, f"{source}_balance", sender_balance - amount)
+                                db_recipient.savings_balance += amount
+                                
+                                # Insert transaction records
+                                now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+                                
+                                sender_tx = TransactionTable(
+                                    username=username,
+                                    date=now_str,
+                                    type="Debit",
+                                    amount=amount,
+                                    description=f"Transfer to {recipient_name} (via Voice)",
+                                    category="Transfers",
+                                    channel="Voice"
+                                )
+                                recipient_tx = TransactionTable(
+                                    username=recipient_uname,
+                                    date=now_str,
+                                    type="Credit",
+                                    amount=amount,
+                                    description=f"Received from {db_sender.name} (via Voice)",
+                                    category="Transfers",
+                                    channel="Voice"
+                                )
+                                
+                                session.add_all([db_sender, db_recipient, sender_tx, recipient_tx])
+                                session.commit()
+                                
+                                # Force session refresh
+                                session.expire_all()
+                                
+                                new_balance = getattr(db_sender, f"{source}_balance")
+                                response_text = get_translated_message("transfer_success", effective_language, amount=amount, recipient_name=recipient_name, source=source, new_balance=new_balance)
+                                
+                            except Exception as e:
+                                session.rollback()
+                                response_text = get_translated_message("transfer_failed", effective_language, error=str(e))
+                                
                             resp = {
-                                "response": get_translated_message("too_many_attempts", effective_language),
+                                "response": response_text,
                                 "state": get_user_current_state(username, session),
                                 "pending_transfer": False,
-                                "logout": True,
                                 "language": effective_language
                             }
                         else:
-                            remaining_attempts = 3 - attempts
-                            attempt_word = "attempt" if remaining_attempts == 1 else "attempts"
-                            if "hi" in (effective_language or "").lower():
-                                attempt_word = "प्रयास"
-                            elif "mr" in (effective_language or "").lower():
-                                attempt_word = "प्रयत्न"
-                                
-                            resp = {
-                                "response": get_translated_message("incorrect_mpin", effective_language, remaining_attempts=remaining_attempts, attempt_word=attempt_word),
-                                "state": get_user_current_state(username, session),
-                                "pending_transfer": True,
-                                "language": effective_language
-                            }
+                            # Incorrect MPIN
+                            new_failures = register_mpin_failure(session, username)
+                            tx_info = pending_transfers[username]
+                            attempts = tx_info.get("attempts", 0) + 1
+                            tx_info["attempts"] = attempts
+
+                            if new_failures >= MPIN_MAX_FAILURES:
+                                del pending_transfers[username]
+                                db_user = session.exec(select(UserTable).where(UserTable.username == username)).first()
+                                _, secs_remaining = is_mpin_locked(db_user)
+                                mins_remaining = max(1, math.ceil(secs_remaining / 60))
+                                resp = {
+                                    "response": get_translated_message("mpin_locked", effective_language, minutes=mins_remaining),
+                                    "state": get_user_current_state(username, session),
+                                    "pending_transfer": False,
+                                    "language": effective_language
+                                }
+                            elif attempts >= 3:
+                                # Cancel the transfer and signal logout
+                                del pending_transfers[username]
+                                resp = {
+                                    "response": get_translated_message("too_many_attempts", effective_language),
+                                    "state": get_user_current_state(username, session),
+                                    "pending_transfer": False,
+                                    "logout": True,
+                                    "language": effective_language
+                                }
+                            else:
+                                remaining_attempts = 3 - attempts
+                                attempt_word = "attempt" if remaining_attempts == 1 else "attempts"
+                                if "hi" in (effective_language or "").lower():
+                                    attempt_word = "प्रयास"
+                                elif "mr" in (effective_language or "").lower():
+                                    attempt_word = "प्रयत्न"
+                                    
+                                resp = {
+                                    "response": get_translated_message("incorrect_mpin", effective_language, remaining_attempts=remaining_attempts, attempt_word=attempt_word),
+                                    "state": get_user_current_state(username, session),
+                                    "pending_transfer": True,
+                                    "language": effective_language
+                                }
                 else:
                     # User sent a message but did not provide a 4-digit MPIN or cancel
                     transfer_details = pending_transfers[username]

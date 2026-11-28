@@ -1,4 +1,5 @@
 import os
+import math
 import datetime
 import contextvars
 from google import genai
@@ -9,7 +10,8 @@ from sqlmodel import Session, select
 
 from database import engine
 from models import UserTable, TransactionTable, FixedDepositTable
-from utils import log_token_usage
+from translations import get_translated_message
+from utils import is_mpin_locked, log_token_usage
 
 # Load environment variables
 load_dotenv()
@@ -180,6 +182,11 @@ def send_money(recipient: str, amount: float, source_account: str = "savings") -
             db_sender = session.exec(select(UserTable).where(UserTable.username == sender)).first()
             if not db_sender:
                 return "Error: Sender profile not found in database."
+
+            locked, secs_remaining = is_mpin_locked(db_sender)
+            if locked:
+                mins_remaining = max(1, math.ceil(secs_remaining / 60))
+                return get_translated_message("mpin_locked", current_language_var.get(), minutes=mins_remaining)
 
             # Security Rule: Enforce daily cumulative voice transfer cap
             today_prefix = datetime.datetime.now().strftime("%Y-%m-%d")

@@ -56,6 +56,14 @@ def init_db():
             with engine.connect() as conn:
                 conn.execute(text(f"ALTER TABLE {user_table_name} ADD COLUMN face_image TEXT DEFAULT NULL"))
                 conn.commit()
+        if 'failed_mpin_attempts' not in columns:
+            with engine.connect() as conn:
+                conn.execute(text(f"ALTER TABLE {user_table_name} ADD COLUMN failed_mpin_attempts INTEGER DEFAULT 0 NOT NULL"))
+                conn.commit()
+        if 'mpin_locked_until' not in columns:
+            with engine.connect() as conn:
+                conn.execute(text(f"ALTER TABLE {user_table_name} ADD COLUMN mpin_locked_until VARCHAR(40) DEFAULT NULL"))
+                conn.commit()
 
                 
         # Check if 'channel' column exists in 'transaction' table, and add it if missing (migration)
