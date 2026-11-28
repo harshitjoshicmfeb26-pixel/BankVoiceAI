@@ -1430,14 +1430,24 @@ async function handleUserSpeech(text) {
             if (mpinCancelBtn) mpinCancelBtn.disabled = true;
             if (typeMpinInput) typeMpinInput.disabled = true;
 
-            // Show a visual countdown inside the response bubble
+            // Create visual indicator without re-parsing innerHTML
             let secondsLeft = 5;
-            const logoutMsgId = `logout-countdown-msg-${Date.now()}`;
+            const logoutDiv = document.createElement('div');
+            logoutDiv.style.cssText = 'color: #ff4a4a; font-weight: bold; margin-top: 12px; font-size: 0.95rem; animation: textPulse 1.2s infinite ease-in-out;';
+            const logoutIcon = document.createElement('i');
+            logoutIcon.className = 'fa-solid fa-arrow-right-from-bracket';
+            const logoutTextSpan = document.createElement('span');
+            logoutTextSpan.id = `logout-countdown-msg-${Date.now()}`;
+            logoutTextSpan.textContent = ` Logging out in ${secondsLeft} seconds...`;
+            logoutDiv.appendChild(logoutIcon);
+            logoutDiv.appendChild(logoutTextSpan);
+            assistantText.appendChild(logoutDiv);
+            scrollChatToBottom();
+
             const logoutInterval = setInterval(() => {
                 secondsLeft--;
-                const countdownEl = document.getElementById(logoutMsgId);
-                if (countdownEl) {
-                    countdownEl.innerHTML = `<i class="fa-solid fa-arrow-right-from-bracket"></i> Logging out in ${secondsLeft} seconds...`;
+                if (logoutTextSpan) {
+                    logoutTextSpan.textContent = ` Logging out in ${secondsLeft} seconds...`;
                 }
                 scrollChatToBottom();
                 if (secondsLeft <= 0) {
@@ -1445,10 +1455,6 @@ async function handleUserSpeech(text) {
                     logoutUser();
                 }
             }, 1000);
-
-            // Initial visual indicator
-            assistantText.innerHTML += `<div id="${logoutMsgId}" style="color: #ff4a4a; font-weight: bold; margin-top: 12px; font-size: 0.95rem; animation: textPulse 1.2s infinite ease-in-out;"><i class="fa-solid fa-arrow-right-from-bracket"></i> Logging out in ${secondsLeft} seconds...</div>`;
-            scrollChatToBottom();
         }
 
     } catch (error) {
@@ -1520,13 +1526,28 @@ function renderFilteredTransactions(transactions) {
             const amountClass = tx.type.toLowerCase() === 'credit' ? 'credit' : 'debit';
             const sign = tx.type.toLowerCase() === 'credit' ? '+' : '-';
 
-            row.innerHTML = `
-                <td>${tx.date}</td>
-                <td><strong>${tx.description}</strong></td>
-                <td>${tx.category}</td>
-                <td><span class="tx-type-badge ${amountClass}">${tx.type}</span></td>
-                <td class="text-right tx-amount ${amountClass}">${sign}₹${tx.amount.toFixed(2)}</td>
-            `;
+            const dateTd = document.createElement('td');
+            dateTd.textContent = tx.date ?? '';
+
+            const descTd = document.createElement('td');
+            const descStrong = document.createElement('strong');
+            descStrong.textContent = tx.description ?? '';
+            descTd.appendChild(descStrong);
+
+            const catTd = document.createElement('td');
+            catTd.textContent = tx.category ?? '';
+
+            const typeTd = document.createElement('td');
+            const typeBadge = document.createElement('span');
+            typeBadge.className = `tx-type-badge ${amountClass}`;
+            typeBadge.textContent = tx.type ?? '';
+            typeTd.appendChild(typeBadge);
+
+            const amountTd = document.createElement('td');
+            amountTd.className = `text-right tx-amount ${amountClass}`;
+            amountTd.textContent = `${sign}₹${Number(tx.amount).toFixed(2)}`;
+
+            row.append(dateTd, descTd, catTd, typeTd, amountTd);
             body.appendChild(row);
         });
     });
@@ -1703,13 +1724,26 @@ window.addEventListener('DOMContentLoaded', () => {
     }
 });
 
+function escapeHtml(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+}
+
 // Helper to format assistant responses, converting markdown tables to styled HTML tables
 function formatAssistantResponse(text) {
     if (!text) return "";
 
+    // Escape the entire raw text first so only our own markup tags are ever emitted
+    const safeText = escapeHtml(text);
+
     // Check if the text contains a markdown table structure
-    if (text.includes('|') && text.includes('\n|')) {
-        const lines = text.split('\n');
+    if (safeText.includes('|') && safeText.includes('\n|')) {
+        const lines = safeText.split('\n');
         let inTable = false;
         let htmlResult = [];
         let tableHtml = [];
@@ -1747,12 +1781,8 @@ function formatAssistantResponse(text) {
                     htmlResult.push(tableHtml.join(''));
                     tableHtml = [];
                 }
-                // Pre-process inline bold in ordinary text blocks
-                let parsedLine = line
-                    .replace(/&/g, "&amp;")
-                    .replace(/</g, "&lt;")
-                    .replace(/>/g, "&gt;")
-                    .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
+                // Apply inline bold on already-escaped text
+                const parsedLine = line.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
                 htmlResult.push(parsedLine ? `<p>${parsedLine}</p>` : '<br>');
             }
         }
@@ -1763,13 +1793,8 @@ function formatAssistantResponse(text) {
         return htmlResult.join('');
     }
 
-    // Fallback: replace newlines with <br> and bold formatting
-    return text
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;")
-        .replace(/'/g, "&#039;")
+    // Fallback: apply bold and line breaks to already-escaped text
+    return safeText
         .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
         .replace(/\n/g, '<br>');
 }

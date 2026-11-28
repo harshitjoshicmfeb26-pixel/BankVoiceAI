@@ -55,6 +55,13 @@ async def register_endpoint(request: RegisterRequest, session: Session = Depends
     username = request.username.lower().strip()
     if not username:
         raise HTTPException(status_code=400, detail="Username cannot be empty.")
+    if "<" in username or ">" in username:
+        raise HTTPException(status_code=400, detail="Username cannot contain '<' or '>' characters.")
+
+    if not request.name or not request.name.strip():
+        raise HTTPException(status_code=400, detail="Name cannot be empty.")
+    if "<" in request.name or ">" in request.name:
+        raise HTTPException(status_code=400, detail="Name cannot contain '<' or '>' characters.")
     
     # Validate MPIN is exactly 4 digits
     if not request.mpin or not re.match(r"^\d{4}$", request.mpin):
