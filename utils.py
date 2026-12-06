@@ -211,18 +211,26 @@ def verify_credential(entered_val: str, stored_val: str, on_success_callback=Non
 
 
 # ==========================================
-# SHARED MPIN LOCKOUT HELPERS
+# SHARED MPIN & SECURITY ANSWER LOCKOUT HELPERS
 # ==========================================
 MPIN_MAX_FAILURES = 5
 MPIN_LOCK_MINUTES = 15
+ANSWER_MAX_FAILURES = 5
+ANSWER_LOCK_MINUTES = 15
+
+# Whitelisted credential lockout schemas so SQL identifiers are never built from untrusted input.
+_LOCKOUT_COLUMN_MAP = {
+    "mpin": ("failed_mpin_attempts", "mpin_locked_until"),
+    "security_answer": ("failed_answer_attempts", "answer_locked_until"),
+}
 
 
-def is_mpin_locked(user) -> tuple[bool, int]:
+def _is_credential_locked(user, lock_field: str) -> tuple[bool, int]:
     """
-    Returns (is_locked, seconds_remaining).
-    Treats a missing or expired mpin_locked_until timestamp as unlocked.
+    Returns (is_locked, seconds_remaining) for the given timestamp column name.
+    Treats a missing or expired lock timestamp as unlocked.
     """
-    locked_until_str = getattr(user, "mpin_locked_until", None)
+    locked_until_str = getattr(user, lock_field, None)
     if not user or not locked_until_str:
         return False, 0
 
@@ -231,33 +239,32 @@ def is_mpin_locked(user) -> tuple[bool, int]:
     except ValueError:
         return False, 0
 
-    if locked_until.tzinfo is None:
-        now = datetime.datetime.now()
-    else:
-        now = datetime.datetime.now(datetime.timezone.utc)
-
+    now = datetime.datetime.now() if locked_until.tzinfo is None else datetime.datetime.now(datetime.timezone.utc)
     remaining = (locked_until - now).total_seconds()
     if remaining <= 0:
         return False, 0
     return True, int(math.ceil(remaining))
 
 
-def register_mpin_failure(session: Session, username: str) -> int:
-    """
-    Atomically increments failed_mpin_attempts in PostgreSQL/SQL.
-    If new value >= MPIN_MAX_FAILURES, locks MPIN for MPIN_LOCK_MINUTES and resets counter to 0.
-    Returns the new failure count that triggered this check.
-    """
+def _register_credential_failure(
+    session: Session,
+    username: str,
+    credential_key: str,
+    max_failures: int,
+    lock_minutes: int,
+) -> int:
+    """Atomically increments the whitelisted failure counter and locks when threshold is reached."""
+    attempts_col, lock_col = _LOCKOUT_COLUMN_MAP[credential_key]
     uname = username.lower().strip()
     new_count = session.execute(
-        text('UPDATE "user" SET failed_mpin_attempts = failed_mpin_attempts + 1 WHERE username = :u RETURNING failed_mpin_attempts'),
+        text(f'UPDATE "user" SET {attempts_col} = {attempts_col} + 1 WHERE username = :u RETURNING {attempts_col}'),
         {"u": uname},
     ).scalar_one()
 
-    if new_count >= MPIN_MAX_FAILURES:
-        lock_until = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=MPIN_LOCK_MINUTES)).isoformat()
+    if new_count >= max_failures:
+        lock_until = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=lock_minutes)).isoformat()
         session.execute(
-            text('UPDATE "user" SET mpin_locked_until = :lock_until, failed_mpin_attempts = 0 WHERE username = :u'),
+            text(f'UPDATE "user" SET {lock_col} = :lock_until, {attempts_col} = 0 WHERE username = :u'),
             {"lock_until": lock_until, "u": uname},
         )
 
@@ -266,15 +273,75 @@ def register_mpin_failure(session: Session, username: str) -> int:
     return int(new_count)
 
 
-def reset_mpin_failures(session: Session, username: str) -> None:
-    """Resets failed_mpin_attempts to 0 and clears mpin_locked_until."""
+def _reset_credential_failures(session: Session, username: str, credential_key: str) -> None:
+    """Resets the whitelisted failure counter and clears its lock timestamp."""
+    attempts_col, lock_col = _LOCKOUT_COLUMN_MAP[credential_key]
     uname = username.lower().strip()
     session.execute(
-        text('UPDATE "user" SET failed_mpin_attempts = 0, mpin_locked_until = NULL WHERE username = :u'),
+        text(f'UPDATE "user" SET {attempts_col} = 0, {lock_col} = NULL WHERE username = :u'),
         {"u": uname},
     )
     session.commit()
     session.expire_all()
+
+
+def _check_credential_with_lockout(
+    session: Session,
+    user: UserTable,
+    entered_val: str,
+    credential_key: str,
+    max_failures: int,
+    lock_minutes: int,
+    locked_prefix: str,
+    mismatch_detail: str,
+    on_success_callback=None,
+) -> None:
+    """Verifies a user credential with atomic failure counting and per-account lockout enforcement."""
+    _, lock_col = _LOCKOUT_COLUMN_MAP[credential_key]
+    locked, secs_remaining = _is_credential_locked(user, lock_col)
+    if locked:
+        mins_remaining = max(1, math.ceil(secs_remaining / 60))
+        raise HTTPException(
+            status_code=423,
+            detail=f"{locked_prefix} Try again in {mins_remaining} minutes.",
+        )
+
+    stored_val = getattr(user, credential_key, None)
+    if not stored_val or not verify_credential(entered_val, stored_val, on_success_callback=on_success_callback):
+        new_failures = _register_credential_failure(session, user.username, credential_key, max_failures, lock_minutes)
+        if new_failures >= max_failures:
+            refreshed = session.exec(select(UserTable).where(UserTable.username == user.username)).first()
+            _, secs_remaining = _is_credential_locked(refreshed, lock_col)
+            mins_remaining = max(1, math.ceil(secs_remaining / 60))
+            raise HTTPException(
+                status_code=423,
+                detail=f"{locked_prefix} Try again in {mins_remaining} minutes.",
+            )
+        raise HTTPException(status_code=400, detail=mismatch_detail)
+
+    _reset_credential_failures(session, user.username, credential_key)
+
+
+def is_mpin_locked(user) -> tuple[bool, int]:
+    """
+    Returns (is_locked, seconds_remaining).
+    Treats a missing or expired mpin_locked_until timestamp as unlocked.
+    """
+    return _is_credential_locked(user, "mpin_locked_until")
+
+
+def register_mpin_failure(session: Session, username: str) -> int:
+    """
+    Atomically increments failed_mpin_attempts in PostgreSQL/SQL.
+    If new value >= MPIN_MAX_FAILURES, locks MPIN for MPIN_LOCK_MINUTES and resets counter to 0.
+    Returns the new failure count that triggered this check.
+    """
+    return _register_credential_failure(session, username, "mpin", MPIN_MAX_FAILURES, MPIN_LOCK_MINUTES)
+
+
+def reset_mpin_failures(session: Session, username: str) -> None:
+    """Resets failed_mpin_attempts to 0 and clears mpin_locked_until."""
+    _reset_credential_failures(session, username, "mpin")
 
 
 def check_mpin_with_lockout(
@@ -289,28 +356,42 @@ def check_mpin_with_lockout(
     or HTTPException(400, "Incorrect MPIN.") on mismatch.
     Resets the failure counter on success.
     """
-    locked, secs_remaining = is_mpin_locked(user)
-    if locked:
-        mins_remaining = max(1, math.ceil(secs_remaining / 60))
-        raise HTTPException(
-            status_code=423,
-            detail=f"Transfers are temporarily locked. Try again in {mins_remaining} minutes.",
-        )
+    _check_credential_with_lockout(
+        session=session,
+        user=user,
+        entered_val=entered_mpin,
+        credential_key="mpin",
+        max_failures=MPIN_MAX_FAILURES,
+        lock_minutes=MPIN_LOCK_MINUTES,
+        locked_prefix="Transfers are temporarily locked.",
+        mismatch_detail="Incorrect MPIN.",
+        on_success_callback=on_success_callback,
+    )
 
-    db_mpin = getattr(user, "mpin", None)
-    if not db_mpin or not verify_credential(entered_mpin, db_mpin, on_success_callback=on_success_callback):
-        new_failures = register_mpin_failure(session, user.username)
-        if new_failures >= MPIN_MAX_FAILURES:
-            refreshed = session.exec(select(UserTable).where(UserTable.username == user.username)).first()
-            _, secs_remaining = is_mpin_locked(refreshed)
-            mins_remaining = max(1, math.ceil(secs_remaining / 60))
-            raise HTTPException(
-                status_code=423,
-                detail=f"Transfers are temporarily locked. Try again in {mins_remaining} minutes.",
-            )
-        raise HTTPException(status_code=400, detail="Incorrect MPIN.")
 
-    reset_mpin_failures(session, user.username)
+def check_answer_with_lockout(
+    session: Session,
+    user: UserTable,
+    entered_answer: str,
+    on_success_callback=None,
+) -> None:
+    """
+    Verifies a user's security answer with shared per-account lockout enforcement.
+    Raises HTTPException(423) if locked or if this failure triggers a lock,
+    or HTTPException(400, "Incorrect username or security answer.") on mismatch.
+    Resets the failure counter on success.
+    """
+    _check_credential_with_lockout(
+        session=session,
+        user=user,
+        entered_val=entered_answer,
+        credential_key="security_answer",
+        max_failures=ANSWER_MAX_FAILURES,
+        lock_minutes=ANSWER_LOCK_MINUTES,
+        locked_prefix="Too many attempts.",
+        mismatch_detail="Incorrect username or security answer.",
+        on_success_callback=on_success_callback,
+    )
 
 
 # JWT Configuration
