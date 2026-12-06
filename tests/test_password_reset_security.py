@@ -248,3 +248,15 @@ def test_new_password_min_length_enforced_after_answer_verification(client):
     assert valid_resp.status_code == 200
     assert _login(client, "alice", "12345678").status_code == 200
     assert _login(client, "alice", "password123").status_code == 401
+
+
+def test_legacy_seeded_user_with_null_question_keeps_fixed_question(client):
+    with Session(engine) as session:
+        alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
+        alice.security_question = None
+        session.add(alice)
+        session.commit()
+
+    resp = client.get("/api/forgot-password/get-question", params={"username": "alice"})
+    assert resp.status_code == 200
+    assert resp.json() == {"success": True, "question": "What is your favorite pet's name?"}

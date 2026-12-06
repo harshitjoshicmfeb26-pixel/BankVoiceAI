@@ -42,6 +42,13 @@ DEFAULT_SECURITY_QUESTIONS = (
     "What was the name of your first school?",
     "What is your mother's maiden name?",
 )
+_LEGACY_SECURITY_QUESTIONS = {
+    "alice": DEFAULT_SECURITY_QUESTIONS[0],
+    "bob": DEFAULT_SECURITY_QUESTIONS[1],
+    "charlie": DEFAULT_SECURITY_QUESTIONS[2],
+    "david": DEFAULT_SECURITY_QUESTIONS[3],
+    "emma": DEFAULT_SECURITY_QUESTIONS[4],
+}
 _DUMMY_ANSWER_HASH = hash_credential("__dummy_security_answer__")
 _RESET_ERROR_DETAIL = "Incorrect username or security answer."
 
@@ -258,6 +265,8 @@ async def get_security_question_endpoint(username: str, session: Session = Depen
     username = username.lower().strip()
     user = session.exec(select(UserTable).where(UserTable.username == username)).first()
     question = (user.security_question or "").strip() if user else ""
+    if not question and user:
+        question = _LEGACY_SECURITY_QUESTIONS.get(username, "")
     if not question:
         question = _deterministic_fallback_question(username)
     return {"success": True, "question": question}
