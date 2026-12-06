@@ -1,6 +1,7 @@
 import os
 import re
 import base64
+import hashlib
 import datetime
 from typing import Optional
 from fastapi import APIRouter, HTTPException, Depends
@@ -10,7 +11,15 @@ from database import get_db_session
 from models import UserTable, TransactionTable
 from assistant import chat_histories, client
 from google.genai import types
-from utils import check_passphrase_similarity, get_current_user, create_access_token
+from utils import (
+    check_answer_with_lockout,
+    check_mpin_with_lockout,
+    check_passphrase_similarity,
+    create_access_token,
+    get_current_user,
+    hash_credential,
+    verify_credential,
+)
 from schemas import (
     LoginRequest,
     RegisterRequest,
@@ -25,6 +34,43 @@ router = APIRouter()
 
 # In-memory rate limiter for voice login attempts: username -> list of timestamp floats
 voice_login_attempts = {}
+
+DEFAULT_SECURITY_QUESTIONS = (
+    "What is your favorite pet's name?",
+    "In which city were you born?",
+    "What is your favorite book?",
+    "What was the name of your first school?",
+    "What is your mother's maiden name?",
+)
+_DUMMY_ANSWER_HASH = hash_credential("__dummy_security_answer__")
+_RESET_ERROR_DETAIL = "Incorrect username or security answer."
+
+
+def _deterministic_fallback_question(username: str) -> str:
+    digest = hashlib.sha256(username.encode("utf-8")).hexdigest()
+    idx = int(digest[:8], 16) % len(DEFAULT_SECURITY_QUESTIONS)
+    return DEFAULT_SECURITY_QUESTIONS[idx]
+
+
+def _persist_migrated_credential(session: Session, user: UserTable, field: str, hashed: str) -> None:
+    setattr(user, field, hashed)
+    session.add(user)
+    session.commit()
+
+
+def _verify_answer_and_mpin(session: Session, user: UserTable, security_answer: str, mpin: str) -> None:
+    check_answer_with_lockout(
+        session,
+        user,
+        security_answer,
+        on_success_callback=lambda h: _persist_migrated_credential(session, user, "security_answer", h),
+    )
+    check_mpin_with_lockout(
+        session,
+        user,
+        mpin,
+        on_success_callback=lambda h: _persist_migrated_credential(session, user, "mpin", h),
+    )
 
 
 @router.post("/api/login")
@@ -211,49 +257,36 @@ async def voice_login_endpoint(request: VoiceLoginRequest, session: Session = De
 async def get_security_question_endpoint(username: str, session: Session = Depends(get_db_session)):
     username = username.lower().strip()
     user = session.exec(select(UserTable).where(UserTable.username == username)).first()
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found.")
-    
-    question = user.security_question
+    question = (user.security_question or "").strip() if user else ""
     if not question:
-        # Fallback security question mapping for legacy seeded users
-        fallbacks = {
-            "alice": "What is your favorite pet's name?",
-            "bob": "In which city were you born?",
-            "charlie": "What is your favorite book?",
-            "david": "What was the name of your first school?",
-            "emma": "What is your mother's maiden name?"
-        }
-        question = fallbacks.get(username)
-        
-    if not question:
-        raise HTTPException(status_code=400, detail="No security question configured for this account.")
-        
+        question = _deterministic_fallback_question(username)
     return {"success": True, "question": question}
+
 
 @router.post("/api/forgot-password/reset")
 async def reset_password_endpoint(request: ResetPasswordRequest, session: Session = Depends(get_db_session)):
     username = request.username.lower().strip()
     user = session.exec(select(UserTable).where(UserTable.username == username)).first()
     if not user:
-        raise HTTPException(status_code=404, detail="User not found.")
-        
-    from utils import verify_credential, hash_credential
-    db_ans = user.security_answer
-        
-    def save_ans_hash(hashed):
-        user.security_answer = hashed
-        session.add(user)
-        session.commit()
-        
-    if not db_ans or not verify_credential(request.security_answer, db_ans, on_success_callback=save_ans_hash):
-        raise HTTPException(status_code=400, detail="Incorrect security answer.")
-        
+        verify_credential(request.security_answer, _DUMMY_ANSWER_HASH)
+        raise HTTPException(status_code=400, detail=_RESET_ERROR_DETAIL)
+
+    check_answer_with_lockout(
+        session,
+        user,
+        request.security_answer,
+        on_success_callback=lambda h: _persist_migrated_credential(session, user, "security_answer", h),
+    )
+
+    if not request.new_password or len(request.new_password.strip()) < 8:
+        raise HTTPException(status_code=400, detail="New password must be at least 8 characters long.")
+
     user.password = hash_credential(request.new_password)
     session.add(user)
     session.commit()
-    
+
     return {"success": True, "message": "Password reset successfully."}
+
 
 @router.post("/api/settings/reset-voice")
 async def reset_voice_endpoint(
@@ -269,23 +302,7 @@ async def reset_voice_endpoint(
     if not user:
         raise HTTPException(status_code=404, detail="User not found.")
         
-    from utils import check_mpin_with_lockout, verify_credential
-    db_ans = user.security_answer
-        
-    def save_ans_hash(hashed):
-        user.security_answer = hashed
-        session.add(user)
-        session.commit()
-        
-    def save_mpin_hash(hashed):
-        user.mpin = hashed
-        session.add(user)
-        session.commit()
-        
-    if not db_ans or not verify_credential(request.security_answer, db_ans, on_success_callback=save_ans_hash):
-        raise HTTPException(status_code=400, detail="Incorrect security answer.")
-        
-    check_mpin_with_lockout(session, user, request.mpin, on_success_callback=save_mpin_hash)
+    _verify_answer_and_mpin(session, user, request.security_answer, request.mpin)
         
     user.voice_passphrase = request.new_voice_phrase.strip()
     session.add(user)
@@ -427,23 +444,7 @@ async def reset_face_endpoint(
     if not user:
         raise HTTPException(status_code=404, detail="User not found.")
         
-    from utils import check_mpin_with_lockout, verify_credential
-    db_ans = user.security_answer
-        
-    def save_ans_hash(hashed):
-        user.security_answer = hashed
-        session.add(user)
-        session.commit()
-        
-    def save_mpin_hash(hashed):
-        user.mpin = hashed
-        session.add(user)
-        session.commit()
-        
-    if not db_ans or not verify_credential(request.security_answer, db_ans, on_success_callback=save_ans_hash):
-        raise HTTPException(status_code=400, detail="Incorrect security answer.")
-        
-    check_mpin_with_lockout(session, user, request.mpin, on_success_callback=save_mpin_hash)
+    _verify_answer_and_mpin(session, user, request.security_answer, request.mpin)
         
     user.face_image = request.face_image_base64
     session.add(user)
