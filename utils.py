@@ -4,6 +4,7 @@ import jwt
 import datetime
 import os
 import logging
+import unicodedata
 from typing import Optional
 from fastapi import HTTPException, Header, Depends
 from sqlalchemy import text
@@ -64,14 +65,46 @@ def check_passphrase_similarity(registered: str, spoken: str) -> bool:
         
     return False
 
+_DEVANAGARI_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
+
+
+def _is_allowed_name_char(ch: str) -> bool:
+    if ch in (" ", ".", "'", "-"):
+        return True
+    return unicodedata.category(ch).startswith(("L", "M"))
+
+
+def sanitize_display_name(name: str, max_len: int = 60) -> str:
+    """Keep only letters (any script + combining marks), spaces, dots, apostrophes, hyphens; collapse whitespace; cap length."""
+    if not name:
+        return ""
+    filtered = "".join(ch if _is_allowed_name_char(ch) else (" " if ch.isspace() else "") for ch in name)
+    return " ".join(filtered.split())[:max_len]
+
+
+def is_valid_display_name(name: str) -> bool:
+    """Validate registration display name characters and require at least one letter."""
+    if not name or not name.strip():
+        return False
+    if not all(_is_allowed_name_char(ch) for ch in name):
+        return False
+    return any(unicodedata.category(ch).startswith("L") for ch in name)
+
+
 def normalize_spoken_digits(text: str) -> str:
     word_to_digit = {
+        # English
         "zero": "0", "one": "1", "two": "2", "three": "3", "four": "4",
-        "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9"
+        "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9",
+        # Hindi
+        "शून्य": "0", "एक": "1", "दो": "2", "तीन": "3", "चार": "4",
+        "पांच": "5", "पाँच": "5", "छह": "6", "छः": "6", "सात": "7", "आठ": "8", "नौ": "9",
+        # Marathi (in addition to shared शून्य, एक, तीन, चार, सात, आठ)
+        "दोन": "2", "पाच": "5", "सहा": "6", "नऊ": "9",
     }
-    
-    text = text.lower().strip()
-    text = re.sub(r"[,\-\.\?]", " ", text)
+
+    text = text.translate(_DEVANAGARI_DIGITS).lower().strip()
+    text = re.sub(r"[,\-\.\?।]", " ", text)
     
     words = text.split()
     

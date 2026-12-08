@@ -276,76 +276,76 @@ def detect_query_language(query: str, requested_lang: str = "en-in") -> str:
     # Check if text contains Devanagari Unicode characters (U+0900 to U+097F)
     if re.search(r"[\u0900-\u097F]", query_str):
         # Distinctive Marathi lexical markers and inflections
-        marathi_markers = [
-            "आहे", "आहेत", "नाही", "नाहीत", "काय", "कसे", "कुठे", "कधी", "किती", 
-            "सांगा", "पत्ता", "शाखा", "शाखेचा", "शाखेची", "शाखेचे", "वेळ", "वेळा", 
-            "शिल्लक", "बँकेचा", "बँकेची", "बँकेचे", "खाते", "खात्याचा", "खात्यातील", 
-            "पाहिजे", "करा", "करावे", "करावी", "मिळेल", "होईल", "हवे", "माझा", "माझी", 
-            "माझे", "तुमचा", "तुमची", "तुमचे", "च्या", "ची", "चे", "वरून", "कडून", 
+        marathi_markers = {
+            "आहे", "आहेत", "नाही", "नाहीत", "काय", "कसे", "कुठे", "कधी", "किती",
+            "सांगा", "पत्ता", "शाखा", "शाखेचा", "शाखेची", "शाखेचे", "वेळ", "वेळा",
+            "शिल्लक", "बँकेचा", "बँकेची", "बँकेचे", "खाते", "खात्याचा", "खात्यातील",
+            "पाहिजे", "करा", "करावे", "करावी", "मिळेल", "होईल", "हवे", "माझा", "माझी",
+            "माझे", "तुमचा", "तुमची", "तुमचे", "च्या", "ची", "चे", "वरून", "कडून",
             "मध्ये", "मुदत", "ठेव", "कर्ज", "गृहकर्ज", "पुण्यात", "पुण्याची", "मुंबईत",
             "माझ्या", "खात्यातून", "खात्यावरून", "गेले", "झाले", "तर", "मी", "कोठे", "दाद", "मागायची", "कापले", "कट"
-        ]
-        
+        }
+
         # Distinctive Hindi lexical markers and inflections
-        hindi_markers = [
-            "है", "हैं", "हूँ", "था", "थी", "थे", "क्या", "कहाँ", "कहा", "कैसे", 
-            "कितना", "कितने", "बताओ", "बताइए", "पता", "समय", "बैलेंस", "खाता", 
-            "खाते", "चाहिए", "मिलेगा", "होगा", "सकता", "सकते", "सकती", "मेरा", 
-            "मेरी", "मेरे", "आपका", "आपकी", "आपके", "के", "की", "का", "में", 
+        hindi_markers = {
+            "है", "हैं", "हूँ", "था", "थी", "थे", "क्या", "कहाँ", "कहा", "कैसे",
+            "कितना", "कितने", "बताओ", "बताइए", "पता", "समय", "बैलेंस", "खाता",
+            "खाते", "चाहिए", "मिलेगा", "होगा", "सकता", "सकते", "सकती", "मेरा",
+            "मेरी", "मेरे", "आपका", "आपकी", "आपके", "के", "की", "का", "में",
             "पर", "से", "जमा"
-        ]
-        
-        mr_matches = sum(1 for m in marathi_markers if m in query_str)
-        hi_matches = sum(1 for m in hindi_markers if m in query_str)
-        
+        }
+
+        devanagari_tokens = re.findall(r"[^\s!\"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~।॥‘’“”]+", query_str)
+        mr_suffixes = ("च्या", "ची", "चे")
+        mr_matches = sum(
+            1 for tok in devanagari_tokens
+            if tok in marathi_markers or (tok.endswith(mr_suffixes) and tok not in hindi_markers)
+        )
+        hi_matches = sum(1 for tok in devanagari_tokens if tok in hindi_markers)
+
         if mr_matches > hi_matches:
             return "mr-in"
-        elif hi_matches > mr_matches:
+        if hi_matches > mr_matches:
             return "hi-in"
-        elif mr_matches > 0:
+
+        req = (requested_lang or "").lower().strip()
+        if "mr" in req:
             return "mr-in"
-        elif "mr" in (requested_lang or "").lower():
-            return "mr-in"
-        elif "hi" in (requested_lang or "").lower():
-            return "hi-in"
-        else:
-            return "mr-in" if any(w in query_str for w in ["शाखा", "पत्ता", "शिल्लक", "वेळ"]) else "hi-in"
+        return "hi-in"
 
     # 2. Check for Romanized Hindi (Hinglish) and Romanized Marathi (Marathlish)
     # when input is written in Latin/English characters
     words = set(re.findall(r"\b[a-zA-Z]+\b", query_str.lower()))
-    
+
     # Distinctive Romanized Hindi (Hinglish) markers (avoiding ambiguous English words)
     hinglish_markers = {
         "kya", "kyu", "kyun", "kaise", "kaisa", "kaisi", "kitna", "kitne", "kitni",
         "kab", "kaha", "kahan", "hain", "hote", "hoti", "hota", "hoga", "hogi", "hoge",
         "chahiye", "batao", "bataiye", "bhejo", "bhejna", "paisa", "paise", "rupaye",
-        "mujhe", "mera", "meri", "mere", "aapka", "aapki", "aapke", "tumhara", "humara",
+        "mujhe", "mera", "meri", "aapka", "aapki", "aapke", "tumhara", "humara",
         "nahi", "nahin", "liye", "milta", "milti", "milte", "milega", "milegi",
         "khata", "khate", "byaj", "biyaj", "dena", "lena", "jama", "nayi", "naya", "naye",
-        "walon", "wali", "wale", "karna", "kare", "karo", "karta", "karti", "hai"
+        "walon", "wali", "wale", "karna", "kare", "karo", "karta", "karti"
     }
-    
-    # Distinctive Romanized Marathi (Marathlish) markers
+
+    # Distinctive Romanized Marathi (Marathlish) markers (avoiding English words/short ambiguous tokens)
     marathlish_markers = {
-        "kay", "kiti", "kuthe", "kadhi", "kasa", "kashi", "kase",
+        "kiti", "kuthe", "kadhi", "kashi",
         "ahe", "aahe", "ahet", "aahet", "nahit", "mahit", "mahiti",
         "karaycha", "karayche", "karaychi", "pathva", "pathvayche", "pathvaycha",
-        "shillak", "sang", "sanga", "mala", "majha", "majhi", "majhe", "maza", "mazi", "maze",
+        "shillak", "sanga", "majha", "majhi", "majhe", "maza", "mazi", "maze",
         "tumcha", "tumchi", "tumche", "aamcha", "aamchi", "aamche", "chya",
-        "madhye", "varun", "kadun", "bhetel", "pahije", "havi", "hava", "have", "shakha",
-        "vel", "vela", "sakali", "sandhyakali"
+        "madhye", "varun", "kadun", "bhetel", "pahije", "shakha",
+        "vela", "sakali", "sandhyakali"
     }
-    
+
     hi_matches = len(words.intersection(hinglish_markers))
     mr_matches = len(words.intersection(marathlish_markers))
-    
-    if mr_matches > hi_matches and mr_matches >= 1:
+
+    if mr_matches > hi_matches:
         return "mr-in"
-    elif hi_matches > mr_matches and hi_matches >= 1:
+    if hi_matches > mr_matches:
         return "hi-in"
-    elif mr_matches >= 1:
-        return "mr-in"
 
     return (requested_lang or "en-in").lower().strip()
 
