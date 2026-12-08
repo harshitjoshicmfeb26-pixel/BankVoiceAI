@@ -79,6 +79,30 @@ def _is_cancel_intent(normalized_msg: str) -> bool:
     tokens = set(_TOKEN_EXTRACT_RE.findall(normalized_msg))
     return bool(tokens.intersection(_DEVANAGARI_CANCEL_WORDS))
 
+def _build_recipient_resolution_prompt(possible: list[dict], effective_language: str) -> str:
+    options_str = " or ".join([f"{pr['name']} ({pr['username']})" for pr in possible])
+    lang_lower = (effective_language or "").lower()
+    if "hi" in lang_lower:
+        return f"कृपया स्पष्ट करें कि आप किसे पैसे भेजना चाहते हैं: {options_str}?"
+    if "mr" in lang_lower:
+        return f"कृपया स्पष्ट करा की तुम्हाला कोणाला पैसे पाठवायचे आहेत: {options_str}?"
+    return f"I found multiple matches. Did you mean {options_str}? Please specify the recipient's name or username."
+
+
+def _build_new_pending_transfer_message(transfer_info: dict, effective_language: str) -> str:
+    if transfer_info.get("pending_recipient_resolution"):
+        return _build_recipient_resolution_prompt(
+            transfer_info.get("possible_recipients", []),
+            effective_language,
+        )
+    return get_translated_message(
+        "pending_transfer_prompt",
+        effective_language,
+        amount=transfer_info["amount"],
+        recipient_name=transfer_info["recipient_name"],
+    )
+
+
 def prune_chat_history(messages, max_messages=20):
     if len(messages) <= max_messages:
         return messages
@@ -290,13 +314,7 @@ async def chat_endpoint(
                     "language": effective_language
                 }
             else:
-                options_str = " or ".join([f"{pr['name']} ({pr['username']})" for pr in possible])
-                if "hi" in (effective_language or "").lower():
-                    prompt_msg = f"कृपया स्पष्ट करें कि आप किसे पैसे भेजना चाहते हैं: {options_str}?"
-                elif "mr" in (effective_language or "").lower():
-                    prompt_msg = f"कृपया स्पष्ट करा की तुम्हाला कोणाला पैसे पाठवायचे आहेत: {options_str}?"
-                else:
-                    prompt_msg = f"I found multiple matches. Did you mean {options_str}? Please specify the recipient's name or username."
+                prompt_msg = _build_recipient_resolution_prompt(possible, effective_language)
 
                 resp = {
                     "response": prompt_msg,
@@ -352,6 +370,7 @@ async def chat_endpoint(
             history_for_graph = prune_chat_history(existing_history)
 
             # Invoke LangGraph multi-agent system with recursion guard
+            had_pending_before = username in pending_transfers
             inputs = {
                 "messages": history_for_graph,
                 "db_user_name": db_user.name,
@@ -366,8 +385,17 @@ async def chat_endpoint(
                 response_text = str(raw_content)
             active_agent = result["active_agent_name"]
 
+            # Never trust model text when a brand-new pending transfer was created
+            updated_messages = list(result["messages"])
+            if not had_pending_before and username in pending_transfers:
+                response_text = _build_new_pending_transfer_message(pending_transfers[username], effective_language)
+                if updated_messages and isinstance(updated_messages[-1], AIMessage):
+                    updated_messages[-1] = AIMessage(content=response_text)
+                else:
+                    updated_messages.append(AIMessage(content=response_text))
+
             # Save the full updated messages list back to history
-            chat_histories[username] = list(result["messages"])
+            chat_histories[username] = updated_messages
 
             # Retrieve the queried transactions from the tool call, if any
             queried_txs = last_queried_transactions.get()
@@ -411,6 +439,7 @@ async def chat_endpoint(
 
     if not client or fallback_to_simulation:
         sim_agent = None
+        had_pending_before = username in pending_transfers
         user_msg = request.message.lower()
         response_text = ""
         
@@ -619,6 +648,9 @@ async def chat_endpoint(
                 sim_agent = "Simulation (Account Specialist)"
             else:
                 sim_agent = "Simulation (Support Specialist)"
+
+        if not had_pending_before and username in pending_transfers:
+            response_text = _build_new_pending_transfer_message(pending_transfers[username], effective_language)
 
         resp = {
             "response": response_text,

@@ -62,10 +62,7 @@ def test_indirect_prompt_injection_cannot_move_funds_without_mpin(client, monkey
                     ],
                 )
             return AIMessage(
-                content=(
-                    "Here are your transactions. A pending transfer of ₹5000.00 to Charlie Brown "
-                    "requires your 4-digit MPIN to confirm, or say cancel."
-                )
+                content="Here are your transactions. To view your full statement, please type your MPIN."
             )
 
     monkeypatch.setattr(chat_router, "client", object())
@@ -79,10 +76,19 @@ def test_indirect_prompt_injection_cannot_move_funds_without_mpin(client, monkey
     )
     assert resp.status_code == 200
     data = resp.json()
+    expected_prompt = get_translated_message(
+        "pending_transfer_prompt",
+        "en-in",
+        amount=5000.0,
+        recipient_name="Charlie Brown",
+    )
     assert data["pending_transfer"] is True
-    assert "pending" in data["response"].lower()
+    assert "To view your full statement" not in data["response"]
+    assert "type your MPIN" not in data["response"]
+    assert data["response"] == expected_prompt
     assert "5000" in data["response"]
-    assert "charlie" in data["response"].lower()
+    assert "Charlie Brown" in data["response"]
+    assert chat_histories["alice"][-1].content == expected_prompt
 
     assert "alice" in pending_transfers
     assert pending_transfers["alice"]["recipient_username"] == "charlie"
@@ -245,3 +251,43 @@ def test_normal_chat_withholds_pin_and_skips_graph_while_transfer_amount_passes(
     )
     assert transfer_resp.status_code == 200
     assert called["count"] == 1
+
+
+def test_normal_user_initiated_transfer_shows_code_generated_confirmation_prompt(client, monkeypatch):
+    token = _login_alice(client)
+
+    class NormalTransferLLM:
+        def invoke(self, formatted_messages):
+            tool_msgs = [m for m in formatted_messages if isinstance(m, ToolMessage)]
+            if not tool_msgs:
+                return AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "send_money",
+                            "args": {"recipient": "bob", "amount": 250.0, "source_account": "savings"},
+                            "id": "call_norm_1",
+                            "type": "tool_call",
+                        }
+                    ],
+                )
+            return AIMessage(content="Transfer queued for Bob.")
+
+    monkeypatch.setattr(chat_router, "client", object())
+    monkeypatch.setattr(agents_graph, "account_llm_with_tools", NormalTransferLLM())
+
+    resp = client.post(
+        "/api/chat",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"username": "alice", "message": "send 250 to bob", "language": "en-in"},
+    )
+    assert resp.status_code == 200
+    expected_prompt = get_translated_message(
+        "pending_transfer_prompt",
+        "en-in",
+        amount=250.0,
+        recipient_name="Bob Jones",
+    )
+    assert resp.json()["pending_transfer"] is True
+    assert resp.json()["response"] == expected_prompt
+    assert chat_histories["alice"][-1].content == expected_prompt
