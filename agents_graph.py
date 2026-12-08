@@ -1,5 +1,6 @@
 import os
 import re
+import logging
 from typing import TypedDict, Annotated, Sequence
 from dotenv import load_dotenv
 
@@ -19,18 +20,18 @@ api_key = os.getenv("GEMINI_API_KEY")
 # Primary model (gemini-3.5-flash) and Automatic Fallback model (gemini-3.5-flash-lite)
 # If the primary model encounters a quota limit (429), downtime (503), or deprecation,
 # LangChain automatically fails over to the backup model seamlessly.
-router_primary = ChatGoogleGenerativeAI(model="gemini-3.5-flash", google_api_key=api_key, temperature=0.0, max_retries=2)
-router_fallback = ChatGoogleGenerativeAI(model="gemini-3.5-flash-lite", google_api_key=api_key, temperature=0.0, max_retries=2)
+router_primary = ChatGoogleGenerativeAI(model="gemini-3.5-flash", google_api_key=api_key, temperature=0.0, max_retries=2, timeout=20.0)
+router_fallback = ChatGoogleGenerativeAI(model="gemini-3.5-flash-lite", google_api_key=api_key, temperature=0.0, max_retries=2, timeout=20.0)
 router_llm = router_primary.with_fallbacks([router_fallback])
 
-account_primary = ChatGoogleGenerativeAI(model="gemini-3.5-flash", google_api_key=api_key, temperature=0.2, max_retries=2)
-account_fallback = ChatGoogleGenerativeAI(model="gemini-3.5-flash-lite", google_api_key=api_key, temperature=0.2, max_retries=2)
+account_primary = ChatGoogleGenerativeAI(model="gemini-3.5-flash", google_api_key=api_key, temperature=0.2, max_retries=2, timeout=20.0)
+account_fallback = ChatGoogleGenerativeAI(model="gemini-3.5-flash-lite", google_api_key=api_key, temperature=0.2, max_retries=2, timeout=20.0)
 
-fd_primary = ChatGoogleGenerativeAI(model="gemini-3.5-flash", google_api_key=api_key, temperature=0.2, max_retries=2)
-fd_fallback = ChatGoogleGenerativeAI(model="gemini-3.5-flash-lite", google_api_key=api_key, temperature=0.2, max_retries=2)
+fd_primary = ChatGoogleGenerativeAI(model="gemini-3.5-flash", google_api_key=api_key, temperature=0.2, max_retries=2, timeout=20.0)
+fd_fallback = ChatGoogleGenerativeAI(model="gemini-3.5-flash-lite", google_api_key=api_key, temperature=0.2, max_retries=2, timeout=20.0)
 
-support_primary = ChatGoogleGenerativeAI(model="gemini-3.5-flash", google_api_key=api_key, temperature=0.2, max_retries=2)
-support_fallback = ChatGoogleGenerativeAI(model="gemini-3.5-flash-lite", google_api_key=api_key, temperature=0.2, max_retries=2)
+support_primary = ChatGoogleGenerativeAI(model="gemini-3.5-flash", google_api_key=api_key, temperature=0.2, max_retries=2, timeout=20.0)
+support_fallback = ChatGoogleGenerativeAI(model="gemini-3.5-flash-lite", google_api_key=api_key, temperature=0.2, max_retries=2, timeout=20.0)
 
 # Bind tools to the primary LLMs with automatic fallbacks to backup bound tools
 account_llm_with_tools = account_primary.bind_tools([get_transaction_history, send_money, get_balance]).with_fallbacks([
@@ -338,8 +339,9 @@ def tool_execution_node(state: AgentState):
                 result = search_bank_knowledge_base(**tool_args)
             else:
                 result = f"Error: Tool {tool_name} not found."
-        except Exception as e:
-            result = f"Error executing tool: {str(e)}"
+        except Exception:
+            logging.exception("Error executing tool '%s'", tool_name)
+            result = "Tool failed"
             
         tool_messages.append(ToolMessage(
             content=result,

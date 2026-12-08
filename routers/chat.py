@@ -1,10 +1,15 @@
 import datetime
+import logging
 import math
 import re
 import os
 import base64
 from typing import Optional
+import httpx
 from fastapi import APIRouter, HTTPException, Depends
+from google.genai import errors as genai_errors
+from langchain_google_genai.chat_models import ChatGoogleGenerativeAIError, GoogleGenerativeAIError
+from langgraph.errors import GraphRecursionError
 from sqlmodel import Session, select
 from langchain_core.messages import HumanMessage, AIMessage
 
@@ -38,6 +43,25 @@ from translations import (
 from schemas import ChatRequest
 
 router = APIRouter()
+
+_ENGLISH_CANCEL_RE = re.compile(r"\b(?:cancel|abort|stop|no|nope)\b")
+_DEVANAGARI_CANCEL_WORDS = {"रद्द", "नहीं", "मत", "नको", "नाही"}
+_TOKEN_EXTRACT_RE = re.compile(r"[^\s!\"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~।॥‘’“”]+")
+_API_FALLBACK_EXCEPTIONS = (
+    GoogleGenerativeAIError,
+    ChatGoogleGenerativeAIError,
+    genai_errors.APIError,
+    httpx.HTTPError,
+    httpx.TimeoutException,
+    TimeoutError,
+)
+
+
+def _is_cancel_intent(normalized_msg: str) -> bool:
+    if _ENGLISH_CANCEL_RE.search(normalized_msg):
+        return True
+    tokens = set(_TOKEN_EXTRACT_RE.findall(normalized_msg))
+    return bool(tokens.intersection(_DEVANAGARI_CANCEL_WORDS))
 
 def prune_chat_history(messages, max_messages=20):
     if len(messages) <= max_messages:
@@ -76,105 +100,82 @@ async def chat_endpoint(
     if username in pending_transfers:
         user_msg = request.message.lower().strip()
         user_msg = normalize_spoken_digits(user_msg)
-        
+
         resp = None
         pin_attempt = False
-        # Check if the user wants to cancel the transfer
-        if any(cancel_word in user_msg for cancel_word in ["cancel", "abort", "stop", "no"]):
-            del pending_transfers[username]
-            resp = {
-                "response": get_translated_message("cancel_success", effective_language),
-                "state": get_user_current_state(username, session),
-                "pending_transfer": False,
-                "language": effective_language
-            }
-            
-        else:
-            transfer_info = pending_transfers[username]
-            if transfer_info.get("pending_recipient_resolution"):
-                possible = transfer_info["possible_recipients"]
-                matched_recipient = None
-                msg_clean = transliterate_devanagari(user_msg)
-                
-                # 1. Exact full name match
-                for pr in possible:
-                    p_name_lower = pr["name"].lower()
-                    p_name_trans = transliterate_devanagari(p_name_lower)
-                    if msg_clean == p_name_lower or msg_clean == p_name_trans:
-                        matched_recipient = pr
-                        break
-                
-                # 2. Exact username match
-                if not matched_recipient:
-                    for pr in possible:
-                        if msg_clean == pr["username"].lower():
-                            matched_recipient = pr
-                            break
-                
-                # 3. Substring full name match
-                if not matched_recipient:
-                    for pr in possible:
-                        p_name_trans = transliterate_devanagari(pr["name"].lower())
-                        if p_name_trans in msg_clean:
-                            matched_recipient = pr
-                            break
+        transfer_info = pending_transfers[username]
+        mpin_match = re.search(r"\b(\d{4})\b", user_msg)
 
-                # 4. Whole-word username match
-                if not matched_recipient:
-                    for pr in possible:
-                        p_uname = pr["username"].lower()
-                        if re.search(rf"\b{re.escape(p_uname)}\b", msg_clean):
-                            matched_recipient = pr
-                            break
-                            
-                # 5. First name match
-                if not matched_recipient:
-                    for pr in possible:
-                        first_name = pr["name"].split()[0].lower()
-                        first_name_trans = transliterate_devanagari(first_name)
-                        if first_name_trans in msg_clean:
-                            matched_recipient = pr
-                            break
-                
-                if matched_recipient:
-                    transfer_info["recipient_username"] = matched_recipient["username"]
-                    transfer_info["recipient_name"] = matched_recipient["name"]
-                    del transfer_info["pending_recipient_resolution"]
-                    del transfer_info["possible_recipients"]
-                    
-                    response_text = get_translated_message("pending_transfer_prompt", effective_language, amount=transfer_info['amount'], recipient_name=matched_recipient['name'])
+        # Check for a 4-digit MPIN BEFORE cancel words when awaiting MPIN confirmation
+        if mpin_match and not transfer_info.get("pending_recipient_resolution"):
+            pin_attempt = True
+            entered_mpin = mpin_match.group(1)
+
+            locked, secs_remaining = is_mpin_locked(db_user)
+            if locked:
+                del pending_transfers[username]
+                mins_remaining = max(1, math.ceil(secs_remaining / 60))
+                resp = {
+                    "response": get_translated_message("mpin_locked", effective_language, minutes=mins_remaining),
+                    "state": get_user_current_state(username, session),
+                    "pending_transfer": False,
+                    "language": effective_language
+                }
+            else:
+                # Verify MPIN
+                def save_mpin_hash(hashed):
+                    db_user.mpin = hashed
+                    session.add(db_user)
+                    session.commit()
+
+                if verify_credential(entered_mpin, db_user.mpin, on_success_callback=save_mpin_hash):
+                    # MPIN is correct! Reset failure counter and complete the transfer atomically.
+                    reset_mpin_failures(session, username)
+                    tx_info = pending_transfers[username]
+                    del pending_transfers[username]
+
+                    recipient_uname = tx_info["recipient_username"]
+                    recipient_name = tx_info["recipient_name"]
+                    amount = tx_info["amount"]
+                    source = tx_info["source_account"]
+
+                    try:
+                        result = execute_transfer(
+                            session=session,
+                            sender_username=username,
+                            recipient_username=recipient_uname,
+                            amount=amount,
+                            source_account=source,
+                            channel="voice",
+                        )
+                        response_text = get_translated_message(
+                            "transfer_success",
+                            effective_language,
+                            amount=amount,
+                            recipient_name=result["recipient_name"],
+                            source=source,
+                            new_balance=result["new_balance"],
+                        )
+                    except Exception as e:
+                        response_text = get_translated_message("transfer_failed", effective_language, error=str(e))
+
                     resp = {
                         "response": response_text,
                         "state": get_user_current_state(username, session),
-                        "pending_transfer": True,
+                        "pending_transfer": False,
                         "language": effective_language
                     }
                 else:
-                    options_str = " or ".join([f"{pr['name']} ({pr['username']})" for pr in possible])
-                    if "hi" in (effective_language or "").lower():
-                        prompt_msg = f"कृपया स्पष्ट करें कि आप किसे पैसे भेजना चाहते हैं: {options_str}?"
-                    elif "mr" in (effective_language or "").lower():
-                        prompt_msg = f"कृपया स्पष्ट करा की तुम्हाला कोणाला पैसे पाठवायचे आहेत: {options_str}?"
-                    else:
-                        prompt_msg = f"I found multiple matches. Did you mean {options_str}? Please specify the recipient's name or username."
-                        
-                    resp = {
-                        "response": prompt_msg,
-                        "state": get_user_current_state(username, session),
-                        "pending_transfer": True,
-                        "language": effective_language
-                    }
+                    # Incorrect MPIN
+                    new_failures = register_mpin_failure(session, username)
+                    tx_info = pending_transfers[username]
+                    attempts = tx_info.get("attempts", 0) + 1
+                    tx_info["attempts"] = attempts
 
-            else:
-                # Check if the user entered/said a 4-digit MPIN
-                mpin_match = re.search(r"\b(\d{4})\b", user_msg)
-                if mpin_match:
-                    pin_attempt = True
-                    entered_mpin = mpin_match.group(1)
-
-                    locked, secs_remaining = is_mpin_locked(db_user)
-                    if locked:
+                    if new_failures >= MPIN_MAX_FAILURES:
                         del pending_transfers[username]
+                        db_user = session.exec(select(UserTable).where(UserTable.username == username)).first()
+                        _, secs_remaining = is_mpin_locked(db_user)
                         mins_remaining = max(1, math.ceil(secs_remaining / 60))
                         resp = {
                             "response": get_translated_message("mpin_locked", effective_language, minutes=mins_remaining),
@@ -182,101 +183,120 @@ async def chat_endpoint(
                             "pending_transfer": False,
                             "language": effective_language
                         }
+                    elif attempts >= 3:
+                        # Cancel the transfer and signal logout
+                        del pending_transfers[username]
+                        resp = {
+                            "response": get_translated_message("too_many_attempts", effective_language),
+                            "state": get_user_current_state(username, session),
+                            "pending_transfer": False,
+                            "logout": True,
+                            "language": effective_language
+                        }
                     else:
-                        # Verify MPIN
-                        def save_mpin_hash(hashed):
-                            db_user.mpin = hashed
-                            session.add(db_user)
-                            session.commit()
+                        remaining_attempts = 3 - attempts
+                        attempt_word = "attempt" if remaining_attempts == 1 else "attempts"
+                        if "hi" in (effective_language or "").lower():
+                            attempt_word = "प्रयास"
+                        elif "mr" in (effective_language or "").lower():
+                            attempt_word = "प्रयत्न"
 
-                        if verify_credential(entered_mpin, db_user.mpin, on_success_callback=save_mpin_hash):
-                            # MPIN is correct! Reset failure counter and complete the transfer atomically.
-                            reset_mpin_failures(session, username)
-                            tx_info = pending_transfers[username]
-                            del pending_transfers[username]
-                            
-                            recipient_uname = tx_info["recipient_username"]
-                            recipient_name = tx_info["recipient_name"]
-                            amount = tx_info["amount"]
-                            source = tx_info["source_account"]
-                            
-                            try:
-                                result = execute_transfer(
-                                    session=session,
-                                    sender_username=username,
-                                    recipient_username=recipient_uname,
-                                    amount=amount,
-                                    source_account=source,
-                                    channel="voice",
-                                )
-                                response_text = get_translated_message(
-                                    "transfer_success",
-                                    effective_language,
-                                    amount=amount,
-                                    recipient_name=result["recipient_name"],
-                                    source=source,
-                                    new_balance=result["new_balance"],
-                                )
-                            except Exception as e:
-                                response_text = get_translated_message("transfer_failed", effective_language, error=str(e))
-                                
-                            resp = {
-                                "response": response_text,
-                                "state": get_user_current_state(username, session),
-                                "pending_transfer": False,
-                                "language": effective_language
-                            }
-                        else:
-                            # Incorrect MPIN
-                            new_failures = register_mpin_failure(session, username)
-                            tx_info = pending_transfers[username]
-                            attempts = tx_info.get("attempts", 0) + 1
-                            tx_info["attempts"] = attempts
+                        resp = {
+                            "response": get_translated_message("incorrect_mpin", effective_language, remaining_attempts=remaining_attempts, attempt_word=attempt_word),
+                            "state": get_user_current_state(username, session),
+                            "pending_transfer": True,
+                            "language": effective_language
+                        }
+        elif not mpin_match and _is_cancel_intent(user_msg):
+            del pending_transfers[username]
+            resp = {
+                "response": get_translated_message("cancel_success", effective_language),
+                "state": get_user_current_state(username, session),
+                "pending_transfer": False,
+                "language": effective_language
+            }
+        elif transfer_info.get("pending_recipient_resolution"):
+            possible = transfer_info["possible_recipients"]
+            matched_recipient = None
+            msg_clean = transliterate_devanagari(user_msg)
 
-                            if new_failures >= MPIN_MAX_FAILURES:
-                                del pending_transfers[username]
-                                db_user = session.exec(select(UserTable).where(UserTable.username == username)).first()
-                                _, secs_remaining = is_mpin_locked(db_user)
-                                mins_remaining = max(1, math.ceil(secs_remaining / 60))
-                                resp = {
-                                    "response": get_translated_message("mpin_locked", effective_language, minutes=mins_remaining),
-                                    "state": get_user_current_state(username, session),
-                                    "pending_transfer": False,
-                                    "language": effective_language
-                                }
-                            elif attempts >= 3:
-                                # Cancel the transfer and signal logout
-                                del pending_transfers[username]
-                                resp = {
-                                    "response": get_translated_message("too_many_attempts", effective_language),
-                                    "state": get_user_current_state(username, session),
-                                    "pending_transfer": False,
-                                    "logout": True,
-                                    "language": effective_language
-                                }
-                            else:
-                                remaining_attempts = 3 - attempts
-                                attempt_word = "attempt" if remaining_attempts == 1 else "attempts"
-                                if "hi" in (effective_language or "").lower():
-                                    attempt_word = "प्रयास"
-                                elif "mr" in (effective_language or "").lower():
-                                    attempt_word = "प्रयत्न"
-                                    
-                                resp = {
-                                    "response": get_translated_message("incorrect_mpin", effective_language, remaining_attempts=remaining_attempts, attempt_word=attempt_word),
-                                    "state": get_user_current_state(username, session),
-                                    "pending_transfer": True,
-                                    "language": effective_language
-                                }
+            # 1. Exact full name match
+            for pr in possible:
+                p_name_lower = pr["name"].lower()
+                p_name_trans = transliterate_devanagari(p_name_lower)
+                if msg_clean == p_name_lower or msg_clean == p_name_trans:
+                    matched_recipient = pr
+                    break
+
+            # 2. Exact username match
+            if not matched_recipient:
+                for pr in possible:
+                    if msg_clean == pr["username"].lower():
+                        matched_recipient = pr
+                        break
+
+            # 3. Substring full name match
+            if not matched_recipient:
+                for pr in possible:
+                    p_name_trans = transliterate_devanagari(pr["name"].lower())
+                    if p_name_trans in msg_clean:
+                        matched_recipient = pr
+                        break
+
+            # 4. Whole-word username match
+            if not matched_recipient:
+                for pr in possible:
+                    p_uname = pr["username"].lower()
+                    if re.search(rf"\b{re.escape(p_uname)}\b", msg_clean):
+                        matched_recipient = pr
+                        break
+
+            # 5. First name match
+            if not matched_recipient:
+                for pr in possible:
+                    first_name = pr["name"].split()[0].lower()
+                    first_name_trans = transliterate_devanagari(first_name)
+                    if first_name_trans in msg_clean:
+                        matched_recipient = pr
+                        break
+
+            if matched_recipient:
+                transfer_info["recipient_username"] = matched_recipient["username"]
+                transfer_info["recipient_name"] = matched_recipient["name"]
+                del transfer_info["pending_recipient_resolution"]
+                del transfer_info["possible_recipients"]
+
+                response_text = get_translated_message("pending_transfer_prompt", effective_language, amount=transfer_info['amount'], recipient_name=matched_recipient['name'])
+                resp = {
+                    "response": response_text,
+                    "state": get_user_current_state(username, session),
+                    "pending_transfer": True,
+                    "language": effective_language
+                }
+            else:
+                options_str = " or ".join([f"{pr['name']} ({pr['username']})" for pr in possible])
+                if "hi" in (effective_language or "").lower():
+                    prompt_msg = f"कृपया स्पष्ट करें कि आप किसे पैसे भेजना चाहते हैं: {options_str}?"
+                elif "mr" in (effective_language or "").lower():
+                    prompt_msg = f"कृपया स्पष्ट करा की तुम्हाला कोणाला पैसे पाठवायचे आहेत: {options_str}?"
                 else:
-                    # User sent a message but did not provide a 4-digit MPIN or cancel
-                    transfer_details = pending_transfers[username]
-                    resp = {
-                        "response": get_translated_message("pending_transfer_prompt", effective_language, amount=transfer_details['amount'], recipient_name=transfer_details['recipient_name']),
-                        "state": get_user_current_state(username, session),
-                        "pending_transfer": True,
-                        "language": effective_language
-                    }
+                    prompt_msg = f"I found multiple matches. Did you mean {options_str}? Please specify the recipient's name or username."
+
+                resp = {
+                    "response": prompt_msg,
+                    "state": get_user_current_state(username, session),
+                    "pending_transfer": True,
+                    "language": effective_language
+                }
+        else:
+            # User sent a message but did not provide a 4-digit MPIN or cancel
+            transfer_details = pending_transfers[username]
+            resp = {
+                "response": get_translated_message("pending_transfer_prompt", effective_language, amount=transfer_details['amount'], recipient_name=transfer_details['recipient_name']),
+                "state": get_user_current_state(username, session),
+                "pending_transfer": True,
+                "language": effective_language
+            }
         if resp:
             stored_user_message = "[MPIN entered]" if pin_attempt else request.message
             add_to_history(username, stored_user_message, resp["response"])
@@ -297,18 +317,18 @@ async def chat_endpoint(
             # Reset last queried transactions before generation
             last_queried_transactions.set(None)
 
-            # Retrieve and update chat history
-            history = chat_histories.setdefault(username, [])
-            history.append(HumanMessage(content=request.message))
-            history = prune_chat_history(history)
+            # Build pruned message list without mutating stored chat_histories until the graph succeeds
+            existing_history = list(chat_histories.get(username, []))
+            existing_history.append(HumanMessage(content=request.message))
+            history_for_graph = prune_chat_history(existing_history)
 
-            # Invoke LangGraph multi-agent system
+            # Invoke LangGraph multi-agent system with recursion guard
             inputs = {
-                "messages": history,
+                "messages": history_for_graph,
                 "db_user_name": db_user.name,
                 "language_name": lang_name
             }
-            result = agents_graph.invoke(inputs)
+            result = agents_graph.invoke(inputs, config={"recursion_limit": 12})
             
             raw_content = result["messages"][-1].content
             if isinstance(raw_content, list):
@@ -333,12 +353,35 @@ async def chat_endpoint(
                 "active_agent": active_agent,
                 "language": effective_language
             }
-        except Exception as e:
+        except GraphRecursionError:
+            logging.warning("LangGraph recursion limit reached for user %s", username)
+            polite_reply = "I couldn't complete that request, please rephrase."
+            add_to_history(username, request.message, polite_reply)
+            return {
+                "response": polite_reply,
+                "state": get_user_current_state(username, session),
+                "pending_transfer": username in pending_transfers,
+                "queried_transactions": None,
+                "active_agent": None,
+                "language": effective_language,
+            }
+        except _API_FALLBACK_EXCEPTIONS as e:
             fallback_to_simulation = True
-            print(f"Gemini API Quota Exceeded or Error: {e}", flush=True)
+            logging.warning("Gemini API failure, falling back to simulation mode: %s", e)
             api_error_msg = ""
+        except Exception:
+            logging.exception("Unexpected error during chat agent execution for user %s", username)
+            return {
+                "response": "Sorry, something went wrong while processing your request. Please try again later.",
+                "state": get_user_current_state(username, session),
+                "pending_transfer": username in pending_transfers,
+                "queried_transactions": None,
+                "active_agent": None,
+                "language": effective_language,
+            }
 
     if not client or fallback_to_simulation:
+        sim_agent = None
         user_msg = request.message.lower()
         response_text = ""
         

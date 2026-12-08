@@ -64,14 +64,23 @@ def check_passphrase_similarity(registered: str, spoken: str) -> bool:
         
     return False
 
+_DEVANAGARI_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
+
+
 def normalize_spoken_digits(text: str) -> str:
     word_to_digit = {
+        # English
         "zero": "0", "one": "1", "two": "2", "three": "3", "four": "4",
-        "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9"
+        "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9",
+        # Hindi
+        "शून्य": "0", "एक": "1", "दो": "2", "तीन": "3", "चार": "4",
+        "पांच": "5", "पाँच": "5", "छह": "6", "छः": "6", "सात": "7", "आठ": "8", "नौ": "9",
+        # Marathi (in addition to shared शून्य, एक, तीन, चार, सात, आठ)
+        "दोन": "2", "पाच": "5", "सहा": "6", "नऊ": "9",
     }
-    
-    text = text.lower().strip()
-    text = re.sub(r"[,\-\.\?]", " ", text)
+
+    text = text.translate(_DEVANAGARI_DIGITS).lower().strip()
+    text = re.sub(r"[,\-\.\?।]", " ", text)
     
     words = text.split()
     
