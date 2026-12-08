@@ -18,6 +18,7 @@ from utils import (
     create_access_token,
     get_current_user,
     hash_credential,
+    is_valid_display_name,
     verify_credential,
 )
 from schemas import (
@@ -115,6 +116,11 @@ async def register_endpoint(request: RegisterRequest, session: Session = Depends
         raise HTTPException(status_code=400, detail="Name cannot be empty.")
     if "<" in request.name or ">" in request.name:
         raise HTTPException(status_code=400, detail="Name cannot contain '<' or '>' characters.")
+    if not is_valid_display_name(request.name):
+        raise HTTPException(
+            status_code=400,
+            detail="Name may only contain letters, spaces, dots, apostrophes, and hyphens.",
+        )
     
     # Validate MPIN is exactly 4 digits
     if not request.mpin or not re.match(r"^\d{4}$", request.mpin):

@@ -4,6 +4,7 @@ import jwt
 import datetime
 import os
 import logging
+import unicodedata
 from typing import Optional
 from fastapi import HTTPException, Header, Depends
 from sqlalchemy import text
@@ -65,6 +66,29 @@ def check_passphrase_similarity(registered: str, spoken: str) -> bool:
     return False
 
 _DEVANAGARI_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
+
+
+def _is_allowed_name_char(ch: str) -> bool:
+    if ch in (" ", ".", "'", "-"):
+        return True
+    return unicodedata.category(ch).startswith(("L", "M"))
+
+
+def sanitize_display_name(name: str, max_len: int = 60) -> str:
+    """Keep only letters (any script + combining marks), spaces, dots, apostrophes, hyphens; collapse whitespace; cap length."""
+    if not name:
+        return ""
+    filtered = "".join(ch if _is_allowed_name_char(ch) else (" " if ch.isspace() else "") for ch in name)
+    return " ".join(filtered.split())[:max_len]
+
+
+def is_valid_display_name(name: str) -> bool:
+    """Validate registration display name characters and require at least one letter."""
+    if not name or not name.strip():
+        return False
+    if not all(_is_allowed_name_char(ch) for ch in name):
+        return False
+    return any(unicodedata.category(ch).startswith("L") for ch in name)
 
 
 def normalize_spoken_digits(text: str) -> str:

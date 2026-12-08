@@ -36,6 +36,11 @@ def get_translated_message(key: str, lang: str, **kwargs) -> str:
             "en-in": "You have a pending transfer of ₹{amount:.2f} to {recipient_name}. Please enter or state your 4-digit MPIN to confirm, or say 'cancel' to abort.",
             "hi-in": "आपका {recipient_name} को ₹{amount:.2f} का स्थानांतरण लंबित है। पुष्टि करने के लिए कृपया अपना 4-अंकीय एमपीआईएन दर्ज करें या बोलें, या रद्द करने के लिए 'cancel' कहें।",
             "mr-in": "आपले {recipient_name} ला ₹{amount:.2f} चे हस्तांतरण प्रलंबित आहे. पुष्टी करण्यासाठी कृपया आपला 4-अंकी एमपीआयएन टाका किंवा बोला, किंवा रद्द करण्यासाठी 'cancel' म्हणा."
+        },
+        "never_share_pin": {
+            "en-in": "For your security, never share your PIN or password in chat. I have not stored or processed that message.",
+            "hi-in": "आपकी सुरक्षा के लिए, चैट में कभी भी अपना पिन या पासवर्ड साझा न करें। मैंने वह संदेश सहेजा या संसाधित नहीं किया है।",
+            "mr-in": "तुमच्या सुरक्षेसाठी, चॅटमध्ये कधीही तुमचा पिन किंवा पासवर्ड शेअर करू नका. मी तो संदेश जतन किंवा प्रक्रिया केलेला नाही."
         }
     }
     

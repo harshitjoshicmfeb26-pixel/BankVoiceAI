@@ -27,6 +27,7 @@ from assistant import (
 from agents_graph import agents_graph
 from utils import (
     MPIN_MAX_FAILURES,
+    _DEVANAGARI_DIGITS,
     transliterate_devanagari,
     normalize_spoken_digits,
     get_user_current_state,
@@ -46,7 +47,22 @@ router = APIRouter()
 
 _ENGLISH_CANCEL_RE = re.compile(r"\b(?:cancel|abort|stop|no|nope)\b")
 _DEVANAGARI_CANCEL_WORDS = {"रद्द", "नहीं", "मत", "नको", "नाही"}
+_ENGLISH_PIN_KEYWORD_RE = re.compile(r"\b(?:pin|mpin|password|otp)\b")
+_DEVANAGARI_PIN_KEYWORDS = {"पिन", "पासवर्ड"}
+_PIN_DIGITS_RE = re.compile(r"(?<!\d)\d{4,6}(?!\d)")
 _TOKEN_EXTRACT_RE = re.compile(r"[^\s!\"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~।॥‘’“”]+")
+
+
+def _contains_sensitive_pin(message: str) -> bool:
+    if not message:
+        return False
+    lowered = message.translate(_DEVANAGARI_DIGITS).lower()
+    if not _PIN_DIGITS_RE.search(lowered):
+        return False
+    if _ENGLISH_PIN_KEYWORD_RE.search(lowered):
+        return True
+    tokens = set(_TOKEN_EXTRACT_RE.findall(lowered))
+    return bool(tokens.intersection(_DEVANAGARI_PIN_KEYWORDS))
 _API_FALLBACK_EXCEPTIONS = (
     GoogleGenerativeAIError,
     ChatGoogleGenerativeAIError,
@@ -301,6 +317,19 @@ async def chat_endpoint(
             stored_user_message = "[MPIN entered]" if pin_attempt else request.message
             add_to_history(username, stored_user_message, resp["response"])
             return resp
+
+    # Layer 3: guard against users sharing PIN/password/OTP with a 4-6 digit number in normal chat
+    if _contains_sensitive_pin(request.message):
+        reply_text = get_translated_message("never_share_pin", effective_language)
+        add_to_history(username, "[message withheld: contained a PIN]", reply_text)
+        return {
+            "response": reply_text,
+            "state": get_user_current_state(username, session),
+            "pending_transfer": False,
+            "queried_transactions": None,
+            "active_agent": None,
+            "language": effective_language,
+        }
 
     fallback_to_simulation = False
     api_error_msg = ""
