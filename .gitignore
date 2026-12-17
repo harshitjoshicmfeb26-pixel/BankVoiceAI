@@ -18,3 +18,4 @@ complete_conversations_log.md
 previous_session.md
 local_models/
 data/
+*.npz
