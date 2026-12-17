@@ -1,24 +1,35 @@
 import os
+import io
 import re
+import math
 import base64
 import hashlib
+import logging
 import datetime
 from typing import Optional
+from PIL import Image
 from fastapi import APIRouter, HTTPException, Depends
+from fastapi.concurrency import run_in_threadpool
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from database import get_db_session
 from models import UserTable, TransactionTable
 from assistant import chat_histories, client
 from google.genai import types
+from inference import NoFaceDetectedError
 from utils import (
+    FACE_MAX_FAILURES,
     check_answer_with_lockout,
     check_mpin_with_lockout,
     check_passphrase_similarity,
     create_access_token,
     get_current_user,
     hash_credential,
+    is_face_locked,
     is_valid_display_name,
+    register_face_failure,
+    reset_face_failures,
     verify_credential,
 )
 from schemas import (
@@ -135,6 +146,9 @@ async def register_endpoint(request: RegisterRequest, session: Session = Depends
     user_exists = session.exec(select(UserTable).where(UserTable.username == username)).first()
     if user_exists:
         raise HTTPException(status_code=400, detail="Username already exists.")
+
+    if request.face_image_base64:
+        await _validate_face_for_enrollment(request.face_image_base64)
         
     from utils import hash_credential
     try:
@@ -197,9 +211,13 @@ async def register_endpoint(request: RegisterRequest, session: Session = Depends
             "username": username,
             "name": request.name
         }
-    except Exception as e:
+    except IntegrityError:
         session.rollback()
-        raise HTTPException(status_code=500, detail=f"Database registration error: {str(e)}")
+        raise HTTPException(status_code=400, detail="Username already exists.")
+    except Exception:
+        session.rollback()
+        logging.exception("Unexpected database error during registration for username '%s'", username)
+        raise HTTPException(status_code=500, detail="Registration failed. Please try again.")
 
 @router.post("/api/voice-login")
 async def voice_login_endpoint(request: VoiceLoginRequest, session: Session = Depends(get_db_session)):
@@ -342,6 +360,8 @@ async def reset_voice_endpoint(
     return {"success": True, "message": "Voice phrase reset successfully."}
 
 face_analyzer = None
+_face_logger = logging.getLogger("bankvoiceai.face")
+
 
 def get_face_analyzer():
     global face_analyzer
@@ -351,98 +371,131 @@ def get_face_analyzer():
     return face_analyzer
 
 
+def _decode_base64_image(raw_b64: str) -> Image.Image:
+    if not raw_b64 or not isinstance(raw_b64, str):
+        raise ValueError("Empty image payload")
+    payload = raw_b64.split(",", 1)[1] if "," in raw_b64 else raw_b64
+    if not payload.strip():
+        raise ValueError("Empty image payload")
+    img_bytes = base64.b64decode(payload, validate=True)
+    return Image.open(io.BytesIO(img_bytes)).convert("RGB")
+
+
+def _detect_face_in_image(analyzer, img: Image.Image) -> None:
+    if hasattr(analyzer, "yolo") and analyzer.yolo is not None:
+        crop = analyzer.yolo.detect_extract_face(img)
+        if crop is None:
+            raise NoFaceDetectedError("No face detected in image.")
+    else:
+        analyzer.process_image(img)
+
+
+async def _validate_face_for_enrollment(face_image_base64: str) -> None:
+    try:
+        img = _decode_base64_image(face_image_base64)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid image.")
+
+    try:
+        analyzer = await run_in_threadpool(get_face_analyzer)
+    except Exception:
+        _face_logger.exception("Failed to load FaceAnalysis model during enrollment validation")
+        raise HTTPException(status_code=503, detail="Face login is temporarily unavailable.")
+
+    try:
+        await run_in_threadpool(_detect_face_in_image, analyzer, img)
+    except NoFaceDetectedError:
+        raise HTTPException(status_code=400, detail="No face found in the photo. Please retake it.")
+    except Exception:
+        _face_logger.exception("Face detection error during enrollment validation")
+        raise HTTPException(status_code=503, detail="Face login is temporarily unavailable.")
+
+
+def _raise_face_locked(secs_remaining: int) -> None:
+    mins_remaining = max(1, math.ceil(secs_remaining / 60))
+    raise HTTPException(
+        status_code=423,
+        detail=f"Face login is temporarily locked. Try again in {mins_remaining} minutes.",
+    )
+
+
+def _handle_face_verification_failure(session: Session, username_clean: str) -> None:
+    new_failures = register_face_failure(session, username_clean)
+    if new_failures >= FACE_MAX_FAILURES:
+        refreshed = session.exec(select(UserTable).where(UserTable.username == username_clean)).first()
+        _, secs_remaining = is_face_locked(refreshed)
+        _raise_face_locked(secs_remaining)
+    raise HTTPException(status_code=401, detail="Face verification failed.")
+
+
 @router.post("/api/face-login")
 async def face_login_endpoint(request: FaceLoginRequest, session: Session = Depends(get_db_session)):
-    import io
-    import base64
-    from PIL import Image
-    
     try:
-        live_bytes = base64.b64decode(request.face_image_base64)
-        live_img = Image.open(io.BytesIO(live_bytes)).convert("RGB")
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Invalid live face scan image: {str(e)}")
-        
+        live_img = _decode_base64_image(request.face_image_base64)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid image.")
+
+    username_clean = request.username.lower().strip()
+    if not username_clean:
+        raise HTTPException(status_code=401, detail="Face verification failed.")
+
+    user = session.exec(select(UserTable).where(UserTable.username == username_clean)).first()
+    if not user:
+        _face_logger.warning("Face login failed: unknown username '%s'", username_clean)
+        raise HTTPException(status_code=401, detail="Face verification failed.")
+
+    locked, secs_remaining = is_face_locked(user)
+    if locked:
+        _raise_face_locked(secs_remaining)
+
+    if not user.face_image:
+        _face_logger.warning("Face login failed: no face enrolled for '%s'", username_clean)
+        raise HTTPException(status_code=401, detail="Face verification failed.")
+
     try:
-        analyzer = get_face_analyzer()
-    except Exception as e:
-        print(f"Error loading local FaceAnalysis model: {e}", flush=True)
-        raise HTTPException(status_code=500, detail=f"Failed to load face analysis model: {str(e)}")
-        
-    username_clean = request.username.lower().strip() if request.username else None
-    
-    if username_clean:
-        # 1:1 Matching
-        user = session.exec(select(UserTable).where(UserTable.username == username_clean)).first()
-        if not user:
-            raise HTTPException(status_code=404, detail="User not found.")
-        if not user.face_image:
-            raise HTTPException(status_code=400, detail="No face scan enrolled for this user.")
-            
-        try:
-            enrolled_bytes = base64.b64decode(user.face_image)
-            enrolled_img = Image.open(io.BytesIO(enrolled_bytes)).convert("RGB")
-            
-            similarity, is_same = analyzer.compare(enrolled_img, live_img, threshold=0.35)
-            print(f"1:1 local match similarity for '{username_clean}': {similarity:.4f} (match: {is_same})", flush=True)
-        except Exception as e:
-            print(f"Local face match error: {e}", flush=True)
-            raise HTTPException(status_code=500, detail=f"Local face recognition error: {str(e)}")
-            
-        if is_same:
-            chat_histories[username_clean] = []
-            token = create_access_token(username_clean)
-            return {
-                "success": True,
-                "token": token,
-                "username": username_clean,
-                "name": user.name,
-                "message": "Face verified successfully!"
-            }
-        else:
-            raise HTTPException(status_code=401, detail=f"Face recognition match failed. (Similarity: {similarity:.4f}, threshold: 0.35)")
-            
-    else:
-        # 1:N Identification
-        users_with_face = session.exec(select(UserTable).where(UserTable.face_image != None)).all()
-        if not users_with_face:
-            raise HTTPException(status_code=400, detail="No enrolled face scans found in database.")
-            
-        best_similarity = -1.0
-        best_user = None
-        all_similarities = {}
-        
-        for u in users_with_face:
-            try:
-                enrolled_bytes = base64.b64decode(u.face_image)
-                enrolled_img = Image.open(io.BytesIO(enrolled_bytes)).convert("RGB")
-                
-                similarity, is_same = analyzer.compare(enrolled_img, live_img, threshold=0.35)
-                print(f"1:N local match comparison with '{u.username}': similarity={similarity:.4f} (match: {is_same})", flush=True)
-                
-                all_similarities[u.username] = f"{similarity:.4f}"
-                if similarity > best_similarity:
-                    best_similarity = similarity
-                    if is_same:
-                        best_user = u
-            except Exception as e:
-                print(f"Local match error for user {u.username}: {e}", flush=True)
-                
-        if best_user:
-            chat_histories[best_user.username] = []
-            from utils import create_access_token
-            token = create_access_token(best_user.username)
-            return {
-                "success": True,
-                "token": token,
-                "username": best_user.username,
-                "name": best_user.name,
-                "message": "Face verified successfully!"
-            }
-        else:
-            raise HTTPException(status_code=401, detail="Identity could not be matched. No matching face scan found.")
+        enrolled_img = _decode_base64_image(user.face_image)
+    except Exception:
+        _face_logger.exception("Corrupt enrolled face image for user '%s'", username_clean)
+        raise HTTPException(status_code=401, detail="Face verification failed.")
 
+    try:
+        analyzer = await run_in_threadpool(get_face_analyzer)
+    except Exception:
+        _face_logger.exception("Error loading local FaceAnalysis model")
+        raise HTTPException(status_code=503, detail="Face login is temporarily unavailable.")
 
+    threshold = 0.35
+    try:
+        similarity, is_same = await run_in_threadpool(
+            analyzer.compare, enrolled_img, live_img, threshold=threshold
+        )
+        _face_logger.info(
+            "1:1 face match for '%s': similarity=%.4f threshold=%.2f match=%s",
+            username_clean,
+            similarity,
+            threshold,
+            is_same,
+        )
+    except NoFaceDetectedError:
+        _face_logger.info("No face detected in live image for user '%s'", username_clean)
+        _handle_face_verification_failure(session, username_clean)
+    except Exception:
+        _face_logger.exception("Local face match error for user '%s'", username_clean)
+        raise HTTPException(status_code=503, detail="Face login is temporarily unavailable.")
+
+    if is_same:
+        reset_face_failures(session, username_clean)
+        chat_histories[username_clean] = []
+        token = create_access_token(username_clean)
+        return {
+            "success": True,
+            "token": token,
+            "username": username_clean,
+            "name": user.name,
+            "message": "Face verified successfully!"
+        }
+
+    _handle_face_verification_failure(session, username_clean)
 
 
 @router.post("/api/settings/reset-face")
@@ -460,6 +513,7 @@ async def reset_face_endpoint(
         raise HTTPException(status_code=404, detail="User not found.")
         
     _verify_answer_and_mpin(session, user, request.security_answer, request.mpin)
+    await _validate_face_for_enrollment(request.face_image_base64)
         
     user.face_image = request.face_image_base64
     session.add(user)

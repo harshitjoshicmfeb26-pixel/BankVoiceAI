@@ -21,6 +21,8 @@ class UserTable(SQLModel, table=True):
     mpin_locked_until: Optional[str] = Field(default=None)
     failed_answer_attempts: int = Field(default=0)
     answer_locked_until: Optional[str] = Field(default=None)
+    failed_face_attempts: int = Field(default=0)
+    face_locked_until: Optional[str] = Field(default=None)
 
 
 class TransactionTable(SQLModel, table=True):

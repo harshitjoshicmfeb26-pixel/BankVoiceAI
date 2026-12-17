@@ -20,7 +20,7 @@ class RegisterRequest(BaseModel):
     face_image_base64: Optional[str] = None
 
 class FaceLoginRequest(BaseModel):
-    username: Optional[str] = None
+    username: str
     face_image_base64: str
 
 

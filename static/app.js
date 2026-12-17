@@ -47,6 +47,15 @@ const dictatePassphraseBtn = document.getElementById('dictate-passphrase-btn');
 
 // Face Recognition DOM Elements
 const faceLoginUsername = document.getElementById('face-login-username');
+const faceLoginUsernameGroup = document.getElementById('face-login-username-group');
+const faceUsernameMicBtn = document.getElementById('face-username-mic-btn');
+const faceUsernameConfirm = document.getElementById('face-username-confirm');
+const faceUsernameConfirmText = document.getElementById('face-username-confirm-text');
+const faceUsernameYesBtn = document.getElementById('face-username-yes-btn');
+const faceUsernameNotYouBtn = document.getElementById('face-username-not-you-btn');
+const rememberedUserBanner = document.getElementById('remembered-user-banner');
+const rememberedUserLabel = document.getElementById('remembered-user-label');
+const rememberedNotYouBtn = document.getElementById('remembered-not-you-btn');
 const faceLoginCameraContainer = document.getElementById('face-login-camera-container');
 const faceLoginVideo = document.getElementById('face-login-video');
 const faceLoginCanvas = document.getElementById('face-login-canvas');
@@ -83,7 +92,9 @@ const statementEndDate = document.getElementById('statement-end-date');
 
 // App Session State variables
 let recognition = null;
-let activeSpeechMode = 'assistant'; // 'assistant', 'login', 'dictate', 'voice2fa', 'dictate_reset_voice'
+let activeSpeechMode = 'assistant'; // 'assistant', 'login', 'dictate', 'voice2fa', 'dictate_reset_voice', 'face_username'
+let isFaceUsernameRecording = false;
+let pendingSpokenUsernameConfirm = false;
 let isRecording = false;
 let isVoiceLoginRecording = false;
 let isDictateRecording = false;
@@ -652,6 +663,9 @@ if (SpeechRecognition) {
                 badge.className = 'voice-enrollment-badge error';
                 badge.textContent = `Error: ${event.error}`;
             }
+        } else if (activeSpeechMode === 'face_username') {
+            faceLoginStatus.className = 'face-login-status error';
+            faceLoginStatus.textContent = `Error: ${event.error}`;
         }
     };
 
@@ -677,6 +691,8 @@ if (SpeechRecognition) {
         } else if (activeSpeechMode === 'dictate_reset_voice') {
             const base64Audio = await stopAudioRecording();
             handleResetVoiceDictate(transcript, base64Audio);
+        } else if (activeSpeechMode === 'face_username') {
+            handleFaceUsernameSpeech(transcript);
         }
     };
 } else {
@@ -687,6 +703,10 @@ if (SpeechRecognition) {
     voiceLoginBtn.style.opacity = '0.5';
     dictatePassphraseBtn.disabled = true;
     dictatePassphraseBtn.style.opacity = '0.5';
+    if (faceUsernameMicBtn) {
+        faceUsernameMicBtn.disabled = true;
+        faceUsernameMicBtn.style.opacity = '0.5';
+    }
     const dictateResetVoiceBtn = document.getElementById('dictate-reset-voice-btn');
     if (dictateResetVoiceBtn) {
         dictateResetVoiceBtn.disabled = true;
@@ -725,6 +745,19 @@ function stopSpeechEngine() {
     }
     if (activeSpeechMode === 'voice2fa' && typeof voice2FAStatus !== 'undefined' && voice2FAStatus.textContent === "Listening to passphrase...") {
         voice2FAStatus.textContent = "Tap mic to retry";
+    }
+
+    isFaceUsernameRecording = false;
+    if (faceUsernameMicBtn) {
+        faceUsernameMicBtn.classList.remove('listening');
+    }
+    if (activeSpeechMode === 'face_username') {
+        if (typeof recognition !== 'undefined' && recognition) {
+            recognition.lang = selectedLanguage;
+        }
+        if (faceLoginStatus && faceLoginStatus.textContent === "Listening for username...") {
+            faceLoginStatus.textContent = "Tap mic to say your username or type it below";
+        }
     }
 
     // Stop MediaRecorder if running and discard
@@ -855,6 +888,9 @@ loginForm.addEventListener('submit', async (e) => {
 // Registration Form Submission
 registerForm.addEventListener('submit', async (e) => {
     e.preventDefault();
+    const submitBtn = registerForm.querySelector('button[type="submit"]');
+    if (submitBtn && submitBtn.disabled) return;
+
     const name = document.getElementById('register-name').value;
     const username = document.getElementById('register-username').value;
     const password = document.getElementById('register-password').value;
@@ -862,6 +898,12 @@ registerForm.addEventListener('submit', async (e) => {
     const voicePassphrase = document.getElementById('register-passphrase').value;
     const securityQuestion = document.getElementById('register-question').value;
     const securityAnswer = document.getElementById('register-answer').value;
+
+    const originalSubmitHTML = submitBtn ? submitBtn.innerHTML : '';
+    if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Creating your account...';
+    }
 
     // Enrolling voice audio print is now optional, so we bypass this validation.
 
@@ -914,16 +956,123 @@ registerForm.addEventListener('submit', async (e) => {
     } catch (err) {
         console.error(err);
         alert("Registration server error.");
+    } finally {
+        if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.innerHTML = originalSubmitHTML;
+        }
     }
 });
 logoutBtn.addEventListener('click', () => {
     logoutUser();
 });
 
+function getRememberedUser() {
+    try {
+        const raw = localStorage.getItem('rememberedUser');
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed.username === 'string' && parsed.username.trim()) {
+            return { username: parsed.username.trim(), name: (parsed.name || parsed.username).trim() };
+        }
+    } catch (e) {
+        console.warn('Invalid rememberedUser in localStorage:', e);
+    }
+    return null;
+}
+
+function setRememberedUser(username, name) {
+    localStorage.setItem('rememberedUser', JSON.stringify({ username, name }));
+}
+
+function clearRememberedUser() {
+    localStorage.removeItem('rememberedUser');
+}
+
+function syncRememberedUserUI() {
+    const remembered = getRememberedUser();
+    const voiceUserInput = document.getElementById('voice-login-username');
+    if (remembered) {
+        if (rememberedUserLabel) {
+            rememberedUserLabel.textContent = `Continue as ${remembered.name}`;
+        }
+        if (rememberedUserBanner) rememberedUserBanner.classList.remove('hidden');
+        if (faceLoginUsernameGroup) faceLoginUsernameGroup.classList.add('hidden');
+        if (faceUsernameConfirm) faceUsernameConfirm.classList.add('hidden');
+        pendingSpokenUsernameConfirm = false;
+        if (voiceUserInput && !voiceUserInput.value.trim()) {
+            voiceUserInput.value = remembered.username;
+        }
+    } else {
+        if (rememberedUserBanner) rememberedUserBanner.classList.add('hidden');
+        if (faceLoginUsernameGroup) faceLoginUsernameGroup.classList.remove('hidden');
+    }
+}
+
+function normalizeSpokenUsername(rawText) {
+    const wordMap = {
+        zero: '0', oh: '0',
+        one: '1', two: '2', three: '3', four: '4',
+        five: '5', six: '6', seven: '7', eight: '8', nine: '9'
+    };
+    const lower = String(rawText || '').toLowerCase();
+    const tokens = lower.replace(/[.,!?]/g, ' ').split(/\s+/).filter(Boolean);
+    const out = [];
+    for (let i = 0; i < tokens.length; i++) {
+        const tok = tokens[i];
+        if (tok === 'double' && i + 1 < tokens.length) {
+            const nextTok = tokens[i + 1];
+            const nextDigit = wordMap[nextTok] !== undefined ? wordMap[nextTok] : (/^\d$/.test(nextTok) ? nextTok : null);
+            if (nextDigit !== null) {
+                out.push(nextDigit + nextDigit);
+                i++;
+                continue;
+            }
+        }
+        out.push(wordMap[tok] !== undefined ? wordMap[tok] : tok);
+    }
+    return out.join('').replace(/[\s.,!?]/g, '');
+}
+
+function getTargetFaceUsername() {
+    const remembered = getRememberedUser();
+    if (remembered && remembered.username) {
+        return remembered.username;
+    }
+    return faceLoginUsername ? faceLoginUsername.value.trim().toLowerCase() : '';
+}
+
+function handleFaceUsernameSpeech(transcript) {
+    if (typeof recognition !== 'undefined' && recognition) {
+        recognition.lang = selectedLanguage;
+    }
+    const normalized = normalizeSpokenUsername(transcript);
+    if (!normalized) {
+        pendingSpokenUsernameConfirm = false;
+        if (faceUsernameConfirm) faceUsernameConfirm.classList.add('hidden');
+        faceLoginStatus.className = 'face-login-status error';
+        faceLoginStatus.textContent = 'Could not hear a valid username. Please try again or type it.';
+        return;
+    }
+    if (faceLoginUsername) {
+        faceLoginUsername.value = normalized;
+    }
+    pendingSpokenUsernameConfirm = true;
+    if (faceUsernameConfirmText) {
+        faceUsernameConfirmText.textContent = `Continue as ${normalized}?`;
+    }
+    if (faceUsernameConfirm) {
+        faceUsernameConfirm.classList.remove('hidden');
+    }
+    faceLoginStatus.className = 'face-login-status';
+    faceLoginStatus.textContent = `Heard "${normalized}". Tap Yes to continue or Not you? to retry.`;
+}
+
 // Trigger login context UI
 function loginUser(username, name) {
     currentUser = { username, name };
     sessionStorage.setItem('currentUser', JSON.stringify(currentUser));
+    setRememberedUser(username, name);
 
     // Toggle container views
     authContainer.classList.add('hidden');
@@ -1708,6 +1857,7 @@ window.addEventListener('DOMContentLoaded', () => {
         authContainer.classList.remove('hidden');
         dashboardContainer.classList.add('hidden');
         userProfile.classList.add('hidden');
+        syncRememberedUserUI();
 
         // Query ping to check API connection
         fetch('/api/state?username=alice')
@@ -2951,44 +3101,116 @@ faceRegisterCaptureBtn.addEventListener('click', () => {
 let faceLoginAutoTimeout = null;
 let faceLoginCountdownInterval = null;
 
+async function startFaceLoginCamera() {
+    try {
+        faceLoginStream = await navigator.mediaDevices.getUserMedia({
+            video: { width: 320, height: 240, facingMode: 'user' }
+        });
+        faceLoginVideo.srcObject = faceLoginStream;
+        faceLoginCameraContainer.style.display = 'block';
+        faceLoginCameraToggleBtn.innerHTML = '<i class="fa-solid fa-camera-slash"></i>';
+        faceLoginCameraToggleBtn.parentElement.classList.add('scanning');
+
+        // Start automatic 2-second countdown for scan
+        let secondsLeft = 2;
+        faceLoginStatus.textContent = `Camera active. Aligning face... scanning in ${secondsLeft} seconds...`;
+        faceLoginStatus.className = 'face-login-status processing';
+
+        faceLoginCountdownInterval = setInterval(() => {
+            secondsLeft--;
+            if (secondsLeft > 0) {
+                faceLoginStatus.textContent = `Camera active. Aligning face... scanning in ${secondsLeft} second${secondsLeft > 1 ? 's' : ''}...`;
+            } else {
+                clearInterval(faceLoginCountdownInterval);
+            }
+        }, 1000);
+
+        faceLoginAutoTimeout = setTimeout(async () => {
+            clearInterval(faceLoginCountdownInterval);
+            await triggerAutoFaceLogin();
+        }, 2000);
+
+    } catch (err) {
+        console.error("Webcam access error:", err);
+        faceLoginStatus.textContent = 'Failed to access camera.';
+        faceLoginStatus.className = 'face-login-status error';
+    }
+}
+
+if (rememberedNotYouBtn) {
+    rememberedNotYouBtn.addEventListener('click', () => {
+        clearRememberedUser();
+        const voiceUserInput = document.getElementById('voice-login-username');
+        if (voiceUserInput) voiceUserInput.value = '';
+        if (faceLoginUsername) faceLoginUsername.value = '';
+        faceLoginStatus.className = 'face-login-status';
+        faceLoginStatus.textContent = 'Or start camera to begin face login';
+        syncRememberedUserUI();
+    });
+}
+
+if (faceLoginUsername) {
+    faceLoginUsername.addEventListener('input', () => {
+        pendingSpokenUsernameConfirm = false;
+        if (faceUsernameConfirm) faceUsernameConfirm.classList.add('hidden');
+    });
+}
+
+if (faceUsernameMicBtn) {
+    faceUsernameMicBtn.addEventListener('click', () => {
+        if (!recognition) return;
+        if (isFaceUsernameRecording) {
+            recognition.stop();
+        } else {
+            window.speechSynthesis.cancel();
+            activeSpeechMode = 'face_username';
+            isFaceUsernameRecording = true;
+            faceUsernameMicBtn.classList.add('listening');
+            faceLoginStatus.className = 'face-login-status';
+            faceLoginStatus.textContent = "Listening for username...";
+            recognition.lang = 'en-IN';
+            recognition.start();
+        }
+    });
+}
+
+if (faceUsernameYesBtn) {
+    faceUsernameYesBtn.addEventListener('click', async () => {
+        pendingSpokenUsernameConfirm = false;
+        if (faceUsernameConfirm) faceUsernameConfirm.classList.add('hidden');
+        if (!faceLoginStream) {
+            await startFaceLoginCamera();
+        }
+    });
+}
+
+if (faceUsernameNotYouBtn) {
+    faceUsernameNotYouBtn.addEventListener('click', () => {
+        pendingSpokenUsernameConfirm = false;
+        if (faceUsernameConfirm) faceUsernameConfirm.classList.add('hidden');
+        if (faceLoginUsername) faceLoginUsername.value = '';
+        faceLoginStatus.className = 'face-login-status';
+        faceLoginStatus.textContent = 'Please type or say your username.';
+    });
+}
+
 // 3. Login Webcam Controller
 faceLoginCameraToggleBtn.addEventListener('click', async () => {
     if (faceLoginStream) {
         stopLoginCamera();
     } else {
-        try {
-            faceLoginStream = await navigator.mediaDevices.getUserMedia({
-                video: { width: 320, height: 240, facingMode: 'user' }
-            });
-            faceLoginVideo.srcObject = faceLoginStream;
-            faceLoginCameraContainer.style.display = 'block';
-            faceLoginCameraToggleBtn.innerHTML = '<i class="fa-solid fa-camera-slash"></i>';
-            faceLoginCameraToggleBtn.parentElement.classList.add('scanning');
-
-            // Start automatic 2-second countdown for scan
-            let secondsLeft = 2;
-            faceLoginStatus.textContent = `Camera active. Aligning face... scanning in ${secondsLeft} seconds...`;
-            faceLoginStatus.className = 'face-login-status processing';
-
-            faceLoginCountdownInterval = setInterval(() => {
-                secondsLeft--;
-                if (secondsLeft > 0) {
-                    faceLoginStatus.textContent = `Camera active. Aligning face... scanning in ${secondsLeft} second${secondsLeft > 1 ? 's' : ''}...`;
-                } else {
-                    clearInterval(faceLoginCountdownInterval);
-                }
-            }, 1000);
-
-            faceLoginAutoTimeout = setTimeout(async () => {
-                clearInterval(faceLoginCountdownInterval);
-                await triggerAutoFaceLogin();
-            }, 2000);
-
-        } catch (err) {
-            console.error("Webcam access error:", err);
-            faceLoginStatus.textContent = 'Failed to access camera.';
+        const targetUsername = getTargetFaceUsername();
+        if (!targetUsername) {
+            faceLoginStatus.textContent = 'Please type or say your username first.';
             faceLoginStatus.className = 'face-login-status error';
+            return;
         }
+        if (pendingSpokenUsernameConfirm) {
+            faceLoginStatus.textContent = 'Please confirm your username or type it first.';
+            faceLoginStatus.className = 'face-login-status error';
+            return;
+        }
+        await startFaceLoginCamera();
     }
 });
 
@@ -3013,6 +3235,14 @@ function stopLoginCamera() {
 }
 
 async function triggerAutoFaceLogin() {
+    const targetUsername = getTargetFaceUsername();
+    if (!targetUsername) {
+        faceLoginStatus.textContent = 'Please type or say your username first.';
+        faceLoginStatus.className = 'face-login-status error';
+        stopLoginCamera();
+        return;
+    }
+
     faceLoginStatus.textContent = 'Analyzing face patterns... Please hold still...';
     faceLoginStatus.className = 'face-login-status processing';
 
@@ -3023,13 +3253,23 @@ async function triggerAutoFaceLogin() {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
+                username: targetUsername,
                 face_image_base64: liveFaceBase64
             })
         });
 
         if (!response.ok) {
-            const err = await response.json();
-            faceLoginStatus.textContent = err.detail || 'Face verification failed.';
+            let err = {};
+            try { err = await response.json(); } catch (_) {}
+            if (response.status === 401) {
+                faceLoginStatus.textContent = 'Face not recognised. Try again or use another login method.';
+            } else if (response.status === 423) {
+                faceLoginStatus.textContent = err.detail || 'Face login is temporarily locked.';
+            } else if (response.status === 503) {
+                faceLoginStatus.textContent = 'Face login is unavailable right now. Please use password or voice login.';
+            } else {
+                faceLoginStatus.textContent = err.detail || 'Face verification failed.';
+            }
             faceLoginStatus.className = 'face-login-status error';
             stopLoginCamera();
             return;
@@ -3196,6 +3436,8 @@ if (resetFaceCaptureBtn) {
 if (resetFaceForm) {
     resetFaceForm.addEventListener('submit', async (e) => {
         e.preventDefault();
+        const submitBtn = resetFaceForm.querySelector('button[type="submit"]');
+        if (submitBtn && submitBtn.disabled) return;
 
         const username = resetFaceUsernameInput ? resetFaceUsernameInput.value.trim() : '';
         const answer = resetFaceAnswerInput ? resetFaceAnswerInput.value.trim() : '';
@@ -3210,6 +3452,12 @@ if (resetFaceForm) {
         if (!capturedResetFaceBase64) {
             alert("Please capture a face scan first.");
             return;
+        }
+
+        const originalSubmitHTML = submitBtn ? submitBtn.innerHTML : '';
+        if (submitBtn) {
+            submitBtn.disabled = true;
+            submitBtn.textContent = 'Saving face scan...';
         }
 
         try {
@@ -3240,6 +3488,11 @@ if (resetFaceForm) {
         } catch (err) {
             console.error(err);
             alert("Error updating face scan.");
+        } finally {
+            if (submitBtn) {
+                submitBtn.disabled = false;
+                submitBtn.innerHTML = originalSubmitHTML;
+            }
         }
     });
 }

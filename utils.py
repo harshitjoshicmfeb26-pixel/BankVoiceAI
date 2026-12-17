@@ -250,11 +250,14 @@ MPIN_MAX_FAILURES = 5
 MPIN_LOCK_MINUTES = 15
 ANSWER_MAX_FAILURES = 5
 ANSWER_LOCK_MINUTES = 15
+FACE_MAX_FAILURES = 5
+FACE_LOCK_MINUTES = 15
 
 # Whitelisted credential lockout schemas so SQL identifiers are never built from untrusted input.
 _LOCKOUT_COLUMN_MAP = {
     "mpin": ("failed_mpin_attempts", "mpin_locked_until"),
     "security_answer": ("failed_answer_attempts", "answer_locked_until"),
+    "face": ("failed_face_attempts", "face_locked_until"),
 }
 
 
@@ -375,6 +378,21 @@ def register_mpin_failure(session: Session, username: str) -> int:
 def reset_mpin_failures(session: Session, username: str) -> None:
     """Resets failed_mpin_attempts to 0 and clears mpin_locked_until."""
     _reset_credential_failures(session, username, "mpin")
+
+
+def is_face_locked(user) -> tuple[bool, int]:
+    """Returns (is_locked, seconds_remaining) for face login lockout."""
+    return _is_credential_locked(user, "face_locked_until")
+
+
+def register_face_failure(session: Session, username: str) -> int:
+    """Atomically increments failed_face_attempts and locks face login when threshold is reached."""
+    return _register_credential_failure(session, username, "face", FACE_MAX_FAILURES, FACE_LOCK_MINUTES)
+
+
+def reset_face_failures(session: Session, username: str) -> None:
+    """Resets failed_face_attempts to 0 and clears face_locked_until."""
+    _reset_credential_failures(session, username, "face")
 
 
 def check_mpin_with_lockout(

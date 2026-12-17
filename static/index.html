@@ -111,6 +111,11 @@
                         <h4>Biometric Authentication</h4>
                         <p class="biometric-login-hint">Scan your face or speak your voice passphrase to log in</p>
 
+                        <div id="remembered-user-banner" class="remembered-user-banner hidden">
+                            <span id="remembered-user-label"></span>
+                            <button type="button" id="remembered-not-you-btn" class="inline-link-btn">Not you?</button>
+                        </div>
+
                         <div class="biometric-triggers-row">
                             <!-- Voice Trigger -->
                             <div class="biometric-trigger-wrapper voice-login-mic-wrapper">
@@ -146,10 +151,20 @@
                             <input type="text" id="voice-login-username" placeholder="Enter username (e.g. alice)" required>
                         </div>
 
-                        <!-- Face Input (Hidden) -->
-                        <div class="input-group face-username-group hidden">
-                            <label for="face-login-username"><i class="fa-solid fa-user-tag"></i> Username</label>
-                            <input type="text" id="face-login-username" placeholder="Enter username (e.g. alice)">
+                        <!-- Face Input -->
+                        <div class="input-group face-username-group hidden" id="face-login-username-group">
+                            <label for="face-login-username"><i class="fa-solid fa-user-tag"></i> Username (Required for Face)</label>
+                            <div class="face-username-input-row">
+                                <input type="text" id="face-login-username" placeholder="Enter username (e.g. alice)">
+                                <button type="button" id="face-username-mic-btn" class="face-username-mic-btn" title="Say your username">
+                                    <i class="fa-solid fa-microphone"></i> Say your username
+                                </button>
+                            </div>
+                            <div id="face-username-confirm" class="face-username-confirm hidden">
+                                <span id="face-username-confirm-text"></span>
+                                <button type="button" id="face-username-yes-btn" class="face-confirm-yes-btn">Yes</button>
+                                <button type="button" id="face-username-not-you-btn" class="inline-link-btn">Not you?</button>
+                            </div>
                         </div>
 
                         <!-- Webcam Preview Container -->

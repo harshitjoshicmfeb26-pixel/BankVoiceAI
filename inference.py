@@ -18,6 +18,10 @@ RECOG_FILENAME = "pytorch_model.bin"
 YOLO_FILENAME = "yolov8s-face-lindevs.onnx"
 
 
+class NoFaceDetectedError(Exception):
+    """Raised when no face bounding box meets the detector confidence threshold."""
+
+
 # ==========================================
 # 1. MODEL ARCHITECTURE
 # ==========================================
@@ -110,8 +114,7 @@ class YOLOFaceDetector:
 
             return image_pil.crop((x1, y1, x2, y2))
 
-        print("Warning: No face detected. Using full image.")
-        return image_pil
+        return None
 
 
 # ==========================================
@@ -165,6 +168,8 @@ class FaceAnalysis:
             raise ValueError("Input must be filepath, PIL Image, or Numpy Array")
 
         face_crop = self.yolo.detect_extract_face(img_pil, expand_ratio=expand_ratio)
+        if face_crop is None:
+            raise NoFaceDetectedError("No face detected in image.")
         img_tensor = self.transform(face_crop).unsqueeze(0).to(self.device)
 
         with torch.no_grad():
