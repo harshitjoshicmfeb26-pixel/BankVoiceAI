@@ -17,7 +17,11 @@ from database import get_db_session
 from models import UserTable, TransactionTable
 from assistant import chat_histories, client
 from google.genai import types
-from inference import NoFaceDetectedError
+from inference import (
+    FACE_MODEL_VERSION,
+    NoFaceDetectedError,
+    cosine_similarity_from_embeddings,
+)
 from utils import (
     FACE_MAX_FAILURES,
     check_answer_with_lockout,
@@ -147,8 +151,10 @@ async def register_endpoint(request: RegisterRequest, session: Session = Depends
     if user_exists:
         raise HTTPException(status_code=400, detail="Username already exists.")
 
+    face_embedding = None
+    face_model_version = None
     if request.face_image_base64:
-        await _validate_face_for_enrollment(request.face_image_base64)
+        face_embedding, face_model_version = await _compute_face_embedding_for_enrollment(request.face_image_base64)
         
     from utils import hash_credential
     try:
@@ -162,7 +168,9 @@ async def register_endpoint(request: RegisterRequest, session: Session = Depends
             checking_balance=request.initial_checking,
             security_question=request.security_question.strip(),
             security_answer=hash_credential(request.security_answer.strip()),
-            face_image=request.face_image_base64
+            face_image=None,
+            face_embedding=face_embedding,
+            face_model_version=face_model_version,
         )
 
         
@@ -381,16 +389,7 @@ def _decode_base64_image(raw_b64: str) -> Image.Image:
     return Image.open(io.BytesIO(img_bytes)).convert("RGB")
 
 
-def _detect_face_in_image(analyzer, img: Image.Image) -> None:
-    if hasattr(analyzer, "yolo") and analyzer.yolo is not None:
-        crop = analyzer.yolo.detect_extract_face(img)
-        if crop is None:
-            raise NoFaceDetectedError("No face detected in image.")
-    else:
-        analyzer.process_image(img)
-
-
-async def _validate_face_for_enrollment(face_image_base64: str) -> None:
+async def _compute_face_embedding_for_enrollment(face_image_base64: str) -> tuple[list[float], str]:
     try:
         img = _decode_base64_image(face_image_base64)
     except Exception:
@@ -399,15 +398,16 @@ async def _validate_face_for_enrollment(face_image_base64: str) -> None:
     try:
         analyzer = await run_in_threadpool(get_face_analyzer)
     except Exception:
-        _face_logger.exception("Failed to load FaceAnalysis model during enrollment validation")
+        _face_logger.exception("Failed to load FaceAnalysis model during enrollment")
         raise HTTPException(status_code=503, detail="Face login is temporarily unavailable.")
 
     try:
-        await run_in_threadpool(_detect_face_in_image, analyzer, img)
+        embedding = await run_in_threadpool(analyzer.embed, img)
+        return embedding, FACE_MODEL_VERSION
     except NoFaceDetectedError:
         raise HTTPException(status_code=400, detail="No face found in the photo. Please retake it.")
     except Exception:
-        _face_logger.exception("Face detection error during enrollment validation")
+        _face_logger.exception("Face embedding error during enrollment")
         raise HTTPException(status_code=503, detail="Face login is temporarily unavailable.")
 
 
@@ -448,14 +448,8 @@ async def face_login_endpoint(request: FaceLoginRequest, session: Session = Depe
     if locked:
         _raise_face_locked(secs_remaining)
 
-    if not user.face_image:
-        _face_logger.warning("Face login failed: no face enrolled for '%s'", username_clean)
-        raise HTTPException(status_code=401, detail="Face verification failed.")
-
-    try:
-        enrolled_img = _decode_base64_image(user.face_image)
-    except Exception:
-        _face_logger.exception("Corrupt enrolled face image for user '%s'", username_clean)
+    if user.face_embedding is None or user.face_model_version != FACE_MODEL_VERSION:
+        _face_logger.warning("no current face embedding for '%s' (needs re-enrolment)", username_clean)
         raise HTTPException(status_code=401, detail="Face verification failed.")
 
     try:
@@ -466,14 +460,15 @@ async def face_login_endpoint(request: FaceLoginRequest, session: Session = Depe
 
     threshold = 0.35
     try:
-        similarity, is_same = await run_in_threadpool(
-            analyzer.compare, enrolled_img, live_img, threshold=threshold
-        )
+        live_embedding = await run_in_threadpool(analyzer.embed, live_img)
+        similarity = cosine_similarity_from_embeddings(user.face_embedding, live_embedding)
+        is_same = similarity > threshold
         _face_logger.info(
-            "1:1 face match for '%s': similarity=%.4f threshold=%.2f match=%s",
+            "1:1 face match for '%s': similarity=%.4f threshold=%.2f version=%s match=%s",
             username_clean,
             similarity,
             threshold,
+            FACE_MODEL_VERSION,
             is_same,
         )
     except NoFaceDetectedError:
@@ -513,9 +508,13 @@ async def reset_face_endpoint(
         raise HTTPException(status_code=404, detail="User not found.")
         
     _verify_answer_and_mpin(session, user, request.security_answer, request.mpin)
-    await _validate_face_for_enrollment(request.face_image_base64)
+    face_embedding, face_model_version = await _compute_face_embedding_for_enrollment(request.face_image_base64)
         
-    user.face_image = request.face_image_base64
+    user.face_embedding = face_embedding
+    user.face_model_version = face_model_version
+    user.face_image = None
+    user.failed_face_attempts = 0
+    user.face_locked_until = None
     session.add(user)
     session.commit()
     

@@ -14,8 +14,17 @@ from huggingface_hub import hf_hub_download
 # CẤU HÌNH REPO
 # ==========================================
 REPO_ID = "biometric-ai-lab/Face_Recognition"
+FACE_MODEL_REVISION = "89cf83c08cbcaa44dfa5c0787db2765a7c07afd8"
+FACE_MODEL_VERSION = f"Face_Recognition@{FACE_MODEL_REVISION[:12]}"
 RECOG_FILENAME = "pytorch_model.bin"
 YOLO_FILENAME = "yolov8s-face-lindevs.onnx"
+
+
+def cosine_similarity_from_embeddings(a, b) -> float:
+    """Return cosine similarity (dot product) of two L2-normalized embedding vectors."""
+    vec_a = np.asarray(a, dtype=np.float32)
+    vec_b = np.asarray(b, dtype=np.float32)
+    return float(np.dot(vec_a, vec_b))
 
 
 class NoFaceDetectedError(Exception):
@@ -127,8 +136,8 @@ class FaceAnalysis:
 
         try:
             print(f"Checking models from {REPO_ID}...")
-            recog_path = hf_hub_download(repo_id=REPO_ID, filename=RECOG_FILENAME)
-            yolo_path = hf_hub_download(repo_id=REPO_ID, filename=YOLO_FILENAME)
+            recog_path = hf_hub_download(repo_id=REPO_ID, filename=RECOG_FILENAME, revision=FACE_MODEL_REVISION)
+            yolo_path = hf_hub_download(repo_id=REPO_ID, filename=YOLO_FILENAME, revision=FACE_MODEL_REVISION)
         except Exception as e:
             raise RuntimeError(f"Failed to download models from Hugging Face Hub.\nError: {e}")
 
@@ -176,6 +185,11 @@ class FaceAnalysis:
             embedding = self.model(img_tensor)
 
         return embedding
+
+    def embed(self, image_source, expand_ratio: float = 0.01) -> list[float]:
+        """Detect the face and return a 512-dim L2-normalized embedding as a plain Python list."""
+        embedding = self.process_image(image_source, expand_ratio=expand_ratio)
+        return [float(x) for x in embedding.squeeze(0).detach().cpu().tolist()]
 
     def compare(self, img1, img2, threshold=0.45, expand_ratio=0.01):
         emb1 = self.process_image(img1, expand_ratio)

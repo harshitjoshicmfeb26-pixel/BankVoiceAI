@@ -72,4 +72,4 @@ def test_face_login_logs_unknown_username_and_no_face_enrolled(client, caplog):
 
     messages = "\n".join(rec.getMessage() for rec in caplog.records)
     assert "unknown username 'missing_user'" in messages
-    assert "no face enrolled for 'alice'" in messages
+    assert "no current face embedding for 'alice'" in messages

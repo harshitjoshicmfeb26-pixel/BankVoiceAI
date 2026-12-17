@@ -13,6 +13,12 @@ from models import UserTable
 from routers import auth as auth_router
 
 
+def _unit_vec(index: int = 0, value: float = 1.0) -> list[float]:
+    vec = [0.0] * 512
+    vec[index] = value
+    return vec
+
+
 def _make_dummy_image_b64() -> str:
     img = Image.new("RGB", (64, 64), color=(120, 140, 160))
     buf = io.BytesIO()
@@ -20,10 +26,12 @@ def _make_dummy_image_b64() -> str:
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
-def _enroll_alice_face(face_b64: str) -> None:
+def _enroll_alice_face(vec: list[float] | None = None) -> None:
     with Session(engine) as session:
         alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
-        alice.face_image = face_b64
+        alice.face_embedding = vec if vec is not None else _unit_vec(0, 1.0)
+        alice.face_model_version = getattr(inference, "FACE_MODEL_VERSION", "Face_Recognition@89cf83c08cbc")
+        alice.face_image = None
         session.add(alice)
         session.commit()
 
@@ -35,35 +43,31 @@ def _login_alice_password(client) -> str:
 
 
 class _StubFaceAnalyzer:
-    def __init__(self, similarity=0.9, is_same=True, detect_ok=True, raise_on_compare=None):
-        self.similarity = similarity
-        self.is_same = is_same
+    def __init__(self, embed_vec=None, detect_ok=True, raise_on_embed=None):
+        self.embed_vec = embed_vec if embed_vec is not None else _unit_vec(0, 1.0)
         self.detect_ok = detect_ok
-        self.raise_on_compare = raise_on_compare
+        self.raise_on_embed = raise_on_embed
 
-    def process_image(self, image_source, expand_ratio=0.0):
+    def embed(self, image_source, expand_ratio=0.01):
+        if self.raise_on_embed is not None:
+            raise self.raise_on_embed
         if not self.detect_ok:
             no_face_cls = getattr(inference, "NoFaceDetectedError", None)
             if no_face_cls is not None:
                 raise no_face_cls("No face detected in image.")
             raise RuntimeError("No face detected in image.")
-        return np.ones((1, 512), dtype=np.float32)
-
-    def compare(self, img1, img2, threshold=0.35, expand_ratio=0.01):
-        if self.raise_on_compare is not None:
-            raise self.raise_on_compare
-        return self.similarity, self.is_same
+        return list(self.embed_vec)
 
 
 def test_face_login_requires_username_and_disables_1_to_n(client, monkeypatch):
     face_b64 = _make_dummy_image_b64()
-    _enroll_alice_face(face_b64)
+    _enroll_alice_face()
 
     analyzer_calls = {"count": 0}
 
     def counting_get_analyzer():
         analyzer_calls["count"] += 1
-        return _StubFaceAnalyzer(similarity=0.99, is_same=True)
+        return _StubFaceAnalyzer(embed_vec=_unit_vec(0, 1.0))
 
     monkeypatch.setattr(auth_router, "get_face_analyzer", counting_get_analyzer)
 
@@ -81,14 +85,14 @@ def test_face_login_generic_401_for_all_failure_modes(client, monkeypatch):
         json={"username": "no_such_user", "face_image_base64": face_b64},
     )
 
-    # 2. User with no face enrolled (alice starts with face_image=None)
+    # 2. User with no face enrolled (alice starts with face_embedding=None)
     resp_no_enrolled = client.post(
         "/api/face-login",
         json={"username": "alice", "face_image_base64": face_b64},
     )
 
-    # Enroll alice for detector & threshold failure cases
-    _enroll_alice_face(face_b64)
+    # Enroll alice with embedding [1, 0, ...]
+    _enroll_alice_face(_unit_vec(0, 1.0))
 
     # 3. No face detected in live image
     no_face_cls = getattr(inference, "NoFaceDetectedError", None)
@@ -96,18 +100,18 @@ def test_face_login_generic_401_for_all_failure_modes(client, monkeypatch):
     monkeypatch.setattr(
         auth_router,
         "get_face_analyzer",
-        lambda: _StubFaceAnalyzer(raise_on_compare=no_face_cls("No face")),
+        lambda: _StubFaceAnalyzer(raise_on_embed=no_face_cls("No face")),
     )
     resp_no_face = client.post(
         "/api/face-login",
         json={"username": "alice", "face_image_base64": face_b64},
     )
 
-    # 4. Below-threshold mismatch
+    # 4. Below-threshold mismatch (orthogonal vector [0, 1, 0, ...] -> cosine similarity 0.0)
     monkeypatch.setattr(
         auth_router,
         "get_face_analyzer",
-        lambda: _StubFaceAnalyzer(similarity=0.21, is_same=False),
+        lambda: _StubFaceAnalyzer(embed_vec=_unit_vec(1, 1.0)),
     )
     resp_mismatch = client.post(
         "/api/face-login",
@@ -132,12 +136,12 @@ def test_face_login_generic_401_for_all_failure_modes(client, monkeypatch):
 
 def test_face_login_lockout_and_unknown_user_never_locked(client, monkeypatch):
     face_b64 = _make_dummy_image_b64()
-    _enroll_alice_face(face_b64)
+    _enroll_alice_face(_unit_vec(0, 1.0))
 
     monkeypatch.setattr(
         auth_router,
         "get_face_analyzer",
-        lambda: _StubFaceAnalyzer(similarity=0.18, is_same=False),
+        lambda: _StubFaceAnalyzer(embed_vec=_unit_vec(1, 1.0)),
     )
 
     for _ in range(4):
@@ -154,7 +158,7 @@ def test_face_login_lockout_and_unknown_user_never_locked(client, monkeypatch):
 
     def fail_if_called():
         called["count"] += 1
-        return _StubFaceAnalyzer(similarity=0.95, is_same=True)
+        return _StubFaceAnalyzer(embed_vec=_unit_vec(0, 1.0))
 
     monkeypatch.setattr(auth_router, "get_face_analyzer", fail_if_called)
     locked_correct = client.post(
@@ -181,7 +185,7 @@ def test_face_login_lockout_and_unknown_user_never_locked(client, monkeypatch):
     monkeypatch.setattr(
         auth_router,
         "get_face_analyzer",
-        lambda: _StubFaceAnalyzer(similarity=0.95, is_same=True),
+        lambda: _StubFaceAnalyzer(embed_vec=_unit_vec(0, 1.0)),
     )
     recovered = client.post("/api/face-login", json={"username": "alice", "face_image_base64": face_b64})
     assert recovered.status_code == 200
@@ -190,12 +194,12 @@ def test_face_login_lockout_and_unknown_user_never_locked(client, monkeypatch):
 
 def test_face_login_success_returns_token_and_resets_failures(client, monkeypatch):
     face_b64 = _make_dummy_image_b64()
-    _enroll_alice_face(face_b64)
+    _enroll_alice_face(_unit_vec(0, 1.0))
 
     monkeypatch.setattr(
         auth_router,
         "get_face_analyzer",
-        lambda: _StubFaceAnalyzer(similarity=0.15, is_same=False),
+        lambda: _StubFaceAnalyzer(embed_vec=_unit_vec(1, 1.0)),
     )
     for _ in range(2):
         assert client.post(
@@ -210,7 +214,7 @@ def test_face_login_success_returns_token_and_resets_failures(client, monkeypatc
     monkeypatch.setattr(
         auth_router,
         "get_face_analyzer",
-        lambda: _StubFaceAnalyzer(similarity=0.88, is_same=True),
+        lambda: _StubFaceAnalyzer(embed_vec=_unit_vec(0, 1.0)),
     )
     ok = client.post("/api/face-login", json={"username": "alice", "face_image_base64": face_b64})
     assert ok.status_code == 200
@@ -227,7 +231,7 @@ def test_face_login_success_returns_token_and_resets_failures(client, monkeypatc
 
 def test_face_login_model_load_failure_returns_503_without_details(client, monkeypatch):
     face_b64 = _make_dummy_image_b64()
-    _enroll_alice_face(face_b64)
+    _enroll_alice_face()
 
     def broken_loader():
         raise RuntimeError("secret-hf-hub-internal-path-error")
@@ -283,8 +287,9 @@ def test_register_and_reset_face_validate_detected_face(client, monkeypatch):
         assert session.exec(select(UserTable).where(UserTable.username == "nofaceuser1")).first() is None
         alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
         assert alice.face_image is None
+        assert alice.face_embedding is None
 
-    # 2. Stub reporting a valid face -> both succeed and store face_image
+    # 2. Stub reporting a valid face -> both store face_embedding & version, leaving face_image=None
     monkeypatch.setattr(auth_router, "get_face_analyzer", lambda: _StubFaceAnalyzer(detect_ok=True))
 
     reg_ok = client.post(
@@ -319,8 +324,12 @@ def test_register_and_reset_face_validate_detected_face(client, monkeypatch):
     with Session(engine) as session:
         u = session.exec(select(UserTable).where(UserTable.username == "validfaceuser1")).first()
         alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
-        assert u is not None and u.face_image == face_b64
-        assert alice.face_image == face_b64
+        assert u is not None and u.face_embedding is not None and len(u.face_embedding) == 512
+        assert u.face_model_version == inference.FACE_MODEL_VERSION
+        assert u.face_image is None
+        assert alice.face_embedding is not None and len(alice.face_embedding) == 512
+        assert alice.face_model_version == inference.FACE_MODEL_VERSION
+        assert alice.face_image is None
 
 
 def test_yolo_detector_returns_none_and_process_image_raises_on_no_face():
