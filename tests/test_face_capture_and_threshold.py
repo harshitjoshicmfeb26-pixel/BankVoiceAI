@@ -1,0 +1,222 @@
+import base64
+import io
+import logging
+import math
+
+import numpy as np
+import pytest
+import torch
+from PIL import Image
+from sqlmodel import Session, select
+
+import inference
+import routers.auth as auth_router
+import utils
+from database import engine
+from models import UserTable
+
+
+def _unit_vec(values: dict[int, float]) -> list[float]:
+    vec = [0.0] * 512
+    for idx, val in values.items():
+        vec[idx] = val
+    norm = math.sqrt(sum(v * v for v in vec))
+    return [v / norm for v in vec]
+
+
+def _make_image_b64(color=(120, 140, 160), size=(64, 64)) -> str:
+    img = Image.new("RGB", size, color=color)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def test_face_match_threshold_loader_defaults_and_validates(monkeypatch, caplog):
+    monkeypatch.delenv("FACE_MATCH_THRESHOLD", raising=False)
+    assert utils._load_face_match_threshold() == 0.35
+
+    monkeypatch.setenv("FACE_MATCH_THRESHOLD", "0.52")
+    assert utils._load_face_match_threshold() == pytest.approx(0.52)
+
+    for bad_value in ("not-a-float", "0", "1", "-0.2", "1.4", "nan"):
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="bankvoiceai.security"):
+            monkeypatch.setenv("FACE_MATCH_THRESHOLD", bad_value)
+            loaded = utils._load_face_match_threshold()
+        assert loaded == 0.35
+        assert any("FACE_MATCH_THRESHOLD" in rec.message for rec in caplog.records)
+
+
+def test_face_login_uses_configured_threshold(client, monkeypatch):
+    enrolled_vec = _unit_vec({0: 1.0})
+    # cosine similarity against [1, 0, ...] is 0.6
+    live_vec = _unit_vec({0: 0.6, 1: 0.8})
+    bright_img = _make_image_b64(color=(120, 140, 160), size=(128, 96))
+
+    with Session(engine) as session:
+        alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
+        alice.face_embedding = enrolled_vec
+        alice.face_model_version = inference.FACE_MODEL_VERSION
+        alice.face_image = None
+        alice.failed_face_attempts = 0
+        alice.face_locked_until = None
+        session.add(alice)
+        session.commit()
+
+    class _StubEmbedAnalyzer:
+        def embed(self, _img, return_box_width=False):
+            if return_box_width:
+                return list(live_vec), 184
+            return list(live_vec)
+
+    monkeypatch.setattr(auth_router, "get_face_analyzer", lambda: _StubEmbedAnalyzer())
+
+    # Below similarity (0.35 < 0.60) -> passes
+    monkeypatch.setattr(utils, "FACE_MATCH_THRESHOLD", 0.35)
+    ok_resp = client.post("/api/face-login", json={"username": "alice", "face_image_base64": bright_img})
+    assert ok_resp.status_code == 200
+
+    # Above similarity (0.75 > 0.60) -> fails 401
+    monkeypatch.setattr(utils, "FACE_MATCH_THRESHOLD", 0.75)
+    fail_resp = client.post("/api/face-login", json={"username": "alice", "face_image_base64": bright_img})
+    assert fail_resp.status_code == 401
+
+
+def test_dark_frame_rejected_without_lockout_or_model_run(client, monkeypatch):
+    dark_img = _make_image_b64(color=(10, 10, 10))
+    bright_img = _make_image_b64(color=(120, 140, 160))
+    enrolled_vec = _unit_vec({0: 1.0})
+
+    with Session(engine) as session:
+        alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
+        alice.face_embedding = enrolled_vec
+        alice.face_model_version = inference.FACE_MODEL_VERSION
+        alice.failed_face_attempts = 0
+        alice.face_locked_until = None
+        session.add(alice)
+        session.commit()
+
+    analyzer_calls = {"count": 0}
+
+    def _forbid_analyzer():
+        analyzer_calls["count"] += 1
+        raise AssertionError("Model should not run on dark images")
+
+    monkeypatch.setattr(auth_router, "get_face_analyzer", _forbid_analyzer)
+
+    # 1. Face login dark image
+    login_resp = client.post("/api/face-login", json={"username": "alice", "face_image_base64": dark_img})
+    assert login_resp.status_code == 400
+    assert login_resp.json()["detail"] == "Image too dark. Please add light and try again."
+    assert analyzer_calls["count"] == 0
+
+    with Session(engine) as session:
+        alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
+        assert alice.failed_face_attempts == 0
+
+    # 2. Register dark image
+    reg_resp = client.post(
+        "/api/register",
+        json={
+            "name": "Dark Tester",
+            "username": "darkuser1",
+            "password": "password123",
+            "mpin": "1234",
+            "voice_passphrase": "my voice passphrase here",
+            "security_question": "What is your favorite pet's name?",
+            "security_answer": "Rex",
+            "face_image_base64": dark_img,
+        },
+    )
+    assert reg_resp.status_code == 400
+    assert reg_resp.json()["detail"] == "Image too dark. Please add light and try again."
+    assert analyzer_calls["count"] == 0
+
+    # 3. Reset-face dark image
+    tok_resp = client.post("/api/login", json={"username": "alice", "password": "password123"})
+    assert tok_resp.status_code == 200
+    token = tok_resp.json()["token"]
+    reset_resp = client.post(
+        "/api/settings/reset-face",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "username": "alice",
+            "security_answer": "Spot",
+            "mpin": "1111",
+            "face_image_base64": dark_img,
+        },
+    )
+    assert reset_resp.status_code == 400
+    assert reset_resp.json()["detail"] == "Image too dark. Please add light and try again."
+    assert analyzer_calls["count"] == 0
+
+    # 4. Normal bright image runs analyzer normally
+    class _PassAnalyzer:
+        def embed(self, _img, return_box_width=False):
+            if return_box_width:
+                return list(enrolled_vec), 160
+            return list(enrolled_vec)
+
+    monkeypatch.setattr(auth_router, "get_face_analyzer", lambda: _PassAnalyzer())
+    ok_resp = client.post("/api/face-login", json={"username": "alice", "face_image_base64": bright_img})
+    assert ok_resp.status_code == 200
+
+
+def test_face_match_log_includes_size_brightness_and_box_width(client, monkeypatch, caplog):
+    enrolled_vec = _unit_vec({2: 1.0})
+    bright_img = _make_image_b64(color=(150, 150, 150), size=(128, 96))
+
+    with Session(engine) as session:
+        alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
+        alice.face_embedding = enrolled_vec
+        alice.face_model_version = inference.FACE_MODEL_VERSION
+        alice.failed_face_attempts = 0
+        alice.face_locked_until = None
+        session.add(alice)
+        session.commit()
+
+    class _DetailedStubAnalyzer:
+        def embed(self, _img, return_box_width=False):
+            if return_box_width:
+                return list(enrolled_vec), 172
+            return list(enrolled_vec)
+
+    monkeypatch.setattr(auth_router, "get_face_analyzer", lambda: _DetailedStubAnalyzer())
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="bankvoiceai.face"):
+        resp = client.post("/api/face-login", json={"username": "alice", "face_image_base64": bright_img})
+    assert resp.status_code == 200
+
+    match_logs = [rec.message for rec in caplog.records if "1:1 face match" in rec.message]
+    assert len(match_logs) == 1
+    line = match_logs[0]
+    assert "size=128x96" in line
+    assert "brightness=150.0" in line
+    assert "face_box_w=172" in line
+
+
+def test_face_analysis_embed_optionally_returns_box_width():
+    class _DummyYolo:
+        def detect_extract_face(self, image_pil, expand_ratio=0.0):
+            return image_pil.crop((10, 10, 150, 170))  # width = 140
+
+    class _DummyModel:
+        def __call__(self, _tensor):
+            vec = torch.zeros((1, 512), dtype=torch.float32)
+            vec[0, 0] = 1.0
+            return vec
+
+    analyzer = inference.FaceAnalysis.__new__(inference.FaceAnalysis)
+    analyzer.yolo = _DummyYolo()
+    analyzer.model = _DummyModel()
+    analyzer.device = "cpu"
+    analyzer.transform = lambda crop: torch.from_numpy(np.zeros((3, 224, 224), dtype=np.float32))
+
+    img = Image.new("RGB", (300, 300), color=(120, 120, 120))
+    vec_only = analyzer.embed(img)
+    assert isinstance(vec_only, list)
+    assert len(vec_only) == 512
+
+    vec, box_w = analyzer.embed(img, return_box_width=True)
+    assert vec == vec_only
+    assert box_w == 140

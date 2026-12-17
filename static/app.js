@@ -3038,13 +3038,38 @@ function renderIncomeExpenseComparisonChart(transactions) {
 // Face Recognition Feature Implementation
 // ==========================================
 
+const MIN_CAPTURE_BRIGHTNESS = 60;
+const DARK_FRAME_MESSAGE = 'Too dark. Please turn on a light and face it.';
+
+function getCanvasMeanBrightness(canvas) {
+    const ctx = canvas.getContext('2d');
+    const w = canvas.width;
+    const h = canvas.height;
+    if (!w || !h) return 0;
+    const data = ctx.getImageData(0, 0, w, h).data;
+    const totalPixels = w * h;
+    const step = Math.max(1, Math.floor(totalPixels / 4096));
+    let sum = 0;
+    let count = 0;
+    for (let p = 0; p < totalPixels; p += step) {
+        const idx = p * 4;
+        sum += 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
+        count++;
+    }
+    return count > 0 ? sum / count : 0;
+}
+
 // 1. Helper function to capture base64 JPEG from video/canvas
 function getBase64Image(video, canvas) {
+    const width = (video && video.videoWidth > 0) ? video.videoWidth : 640;
+    const height = (video && video.videoHeight > 0) ? video.videoHeight : 480;
+    canvas.width = width;
+    canvas.height = height;
     const ctx = canvas.getContext('2d');
     // Draw current video frame onto canvas
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    ctx.drawImage(video, 0, 0, width, height);
     // Return base64 representation of the image
-    const dataUrl = canvas.toDataURL('image/jpeg');
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
     return dataUrl.split(',')[1]; // Return only the raw base64 string
 }
 
@@ -3057,7 +3082,7 @@ faceRegisterCameraToggleBtn.addEventListener('click', async () => {
         // Start the camera
         try {
             faceRegisterStream = await navigator.mediaDevices.getUserMedia({
-                video: { width: 320, height: 240, facingMode: 'user' }
+                video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' }
             });
             faceRegisterVideo.srcObject = faceRegisterStream;
             faceRegisterCameraContainer.style.display = 'block';
@@ -3086,7 +3111,14 @@ function stopRegisterCamera() {
 
 faceRegisterCaptureBtn.addEventListener('click', () => {
     try {
-        capturedFaceBase64 = getBase64Image(faceRegisterVideo, faceRegisterCanvas);
+        const frameBase64 = getBase64Image(faceRegisterVideo, faceRegisterCanvas);
+        if (getCanvasMeanBrightness(faceRegisterCanvas) < MIN_CAPTURE_BRIGHTNESS) {
+            capturedFaceBase64 = null;
+            faceRegisterStatus.textContent = DARK_FRAME_MESSAGE;
+            faceRegisterStatus.className = 'face-enrollment-badge error';
+            return;
+        }
+        capturedFaceBase64 = frameBase64;
         faceRegisterStatus.textContent = 'Face scan captured successfully!';
         faceRegisterStatus.className = 'face-enrollment-badge success';
         stopRegisterCamera();
@@ -3104,7 +3136,7 @@ let faceLoginCountdownInterval = null;
 async function startFaceLoginCamera() {
     try {
         faceLoginStream = await navigator.mediaDevices.getUserMedia({
-            video: { width: 320, height: 240, facingMode: 'user' }
+            video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' }
         });
         faceLoginVideo.srcObject = faceLoginStream;
         faceLoginCameraContainer.style.display = 'block';
@@ -3248,6 +3280,12 @@ async function triggerAutoFaceLogin() {
 
     try {
         const liveFaceBase64 = getBase64Image(faceLoginVideo, faceLoginCanvas);
+        if (getCanvasMeanBrightness(faceLoginCanvas) < MIN_CAPTURE_BRIGHTNESS) {
+            faceLoginStatus.textContent = DARK_FRAME_MESSAGE;
+            faceLoginStatus.className = 'face-login-status error';
+            stopLoginCamera();
+            return;
+        }
 
         const response = await fetch('/api/face-login', {
             method: 'POST',
@@ -3390,7 +3428,7 @@ if (resetFaceCameraToggleBtn) {
         } else {
             try {
                 resetFaceStream = await navigator.mediaDevices.getUserMedia({
-                    video: { width: 320, height: 240, facingMode: 'user' }
+                    video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' }
                 });
                 resetFaceVideo.srcObject = resetFaceStream;
                 resetFaceCameraContainer.style.display = 'block';
@@ -3421,7 +3459,14 @@ function stopResetFaceCamera() {
 if (resetFaceCaptureBtn) {
     resetFaceCaptureBtn.addEventListener('click', () => {
         try {
-            capturedResetFaceBase64 = getBase64Image(resetFaceVideo, resetFaceCanvas);
+            const frameBase64 = getBase64Image(resetFaceVideo, resetFaceCanvas);
+            if (getCanvasMeanBrightness(resetFaceCanvas) < MIN_CAPTURE_BRIGHTNESS) {
+                capturedResetFaceBase64 = null;
+                resetFaceStatus.textContent = DARK_FRAME_MESSAGE;
+                resetFaceStatus.className = 'face-enrollment-badge error';
+                return;
+            }
+            capturedResetFaceBase64 = frameBase64;
             resetFaceStatus.textContent = 'Face scan captured successfully!';
             resetFaceStatus.className = 'face-enrollment-badge success';
             stopResetFaceCamera();

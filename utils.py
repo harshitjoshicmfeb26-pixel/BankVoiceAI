@@ -252,6 +252,33 @@ ANSWER_MAX_FAILURES = 5
 ANSWER_LOCK_MINUTES = 15
 FACE_MAX_FAILURES = 5
 FACE_LOCK_MINUTES = 15
+DEFAULT_FACE_MATCH_THRESHOLD = 0.35
+
+
+def _load_face_match_threshold() -> float:
+    raw = os.getenv("FACE_MATCH_THRESHOLD")
+    if raw is None or not raw.strip():
+        return DEFAULT_FACE_MATCH_THRESHOLD
+    try:
+        value = float(raw)
+    except ValueError:
+        logger.warning(
+            "Invalid FACE_MATCH_THRESHOLD=%r; falling back to %.2f",
+            raw,
+            DEFAULT_FACE_MATCH_THRESHOLD,
+        )
+        return DEFAULT_FACE_MATCH_THRESHOLD
+    if not math.isfinite(value) or not (0.0 < value < 1.0):
+        logger.warning(
+            "Out-of-range FACE_MATCH_THRESHOLD=%r (must be between 0 and 1); falling back to %.2f",
+            raw,
+            DEFAULT_FACE_MATCH_THRESHOLD,
+        )
+        return DEFAULT_FACE_MATCH_THRESHOLD
+    return value
+
+
+FACE_MATCH_THRESHOLD = _load_face_match_threshold()
 
 # Whitelisted credential lockout schemas so SQL identifiers are never built from untrusted input.
 _LOCKOUT_COLUMN_MAP = {

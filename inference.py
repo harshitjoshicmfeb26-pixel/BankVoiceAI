@@ -164,7 +164,7 @@ class FaceAnalysis:
         ])
         print("Face Recognition Local Model Loaded successfully!")
 
-    def process_image(self, image_source, expand_ratio=0.0):
+    def _process_image_with_box(self, image_source, expand_ratio=0.0):
         if isinstance(image_source, str):
             if not os.path.exists(image_source):
                 raise FileNotFoundError(f"Image not found: {image_source}")
@@ -179,17 +179,30 @@ class FaceAnalysis:
         face_crop = self.yolo.detect_extract_face(img_pil, expand_ratio=expand_ratio)
         if face_crop is None:
             raise NoFaceDetectedError("No face detected in image.")
+        box_width = int(face_crop.width)
         img_tensor = self.transform(face_crop).unsqueeze(0).to(self.device)
 
         with torch.no_grad():
             embedding = self.model(img_tensor)
 
+        return embedding, box_width
+
+    def process_image(self, image_source, expand_ratio=0.0):
+        embedding, _ = self._process_image_with_box(image_source, expand_ratio=expand_ratio)
         return embedding
 
-    def embed(self, image_source, expand_ratio: float = 0.01) -> list[float]:
-        """Detect the face and return a 512-dim L2-normalized embedding as a plain Python list."""
-        embedding = self.process_image(image_source, expand_ratio=expand_ratio)
-        return [float(x) for x in embedding.squeeze(0).detach().cpu().tolist()]
+    def embed(
+        self,
+        image_source,
+        expand_ratio: float = 0.01,
+        return_box_width: bool = False,
+    ) -> list[float] | tuple[list[float], int]:
+        """Detect the face and return a 512-dim L2-normalized embedding (and optionally face box width)."""
+        embedding, box_width = self._process_image_with_box(image_source, expand_ratio=expand_ratio)
+        vec = [float(x) for x in embedding.squeeze(0).detach().cpu().tolist()]
+        if return_box_width:
+            return vec, box_width
+        return vec
 
     def compare(self, img1, img2, threshold=0.45, expand_ratio=0.01):
         emb1 = self.process_image(img1, expand_ratio)

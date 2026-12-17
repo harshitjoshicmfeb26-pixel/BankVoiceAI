@@ -4,10 +4,12 @@ import re
 import math
 import base64
 import hashlib
+import inspect
 import logging
 import datetime
 from typing import Optional
-from PIL import Image
+from PIL import Image, ImageStat
+import utils
 from fastapi import APIRouter, HTTPException, Depends
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.exc import IntegrityError
@@ -369,6 +371,7 @@ async def reset_voice_endpoint(
 
 face_analyzer = None
 _face_logger = logging.getLogger("bankvoiceai.face")
+MIN_IMAGE_BRIGHTNESS = 40.0
 
 
 def get_face_analyzer():
@@ -389,11 +392,40 @@ def _decode_base64_image(raw_b64: str) -> Image.Image:
     return Image.open(io.BytesIO(img_bytes)).convert("RGB")
 
 
+def _compute_image_brightness(img: Image.Image) -> float:
+    stat = ImageStat.Stat(img.convert("L"))
+    return float(stat.mean[0])
+
+
+def _ensure_image_brightness(img: Image.Image) -> float:
+    brightness = _compute_image_brightness(img)
+    if brightness < MIN_IMAGE_BRIGHTNESS:
+        raise HTTPException(
+            status_code=400,
+            detail="Image too dark. Please add light and try again.",
+        )
+    return brightness
+
+
+def _embed_live_image(analyzer, live_img: Image.Image) -> tuple[list[float], Optional[int]]:
+    try:
+        sig = inspect.signature(analyzer.embed)
+        supports_box_width = "return_box_width" in sig.parameters
+    except (TypeError, ValueError):
+        supports_box_width = False
+
+    if supports_box_width:
+        return analyzer.embed(live_img, return_box_width=True)
+    return analyzer.embed(live_img), None
+
+
 async def _compute_face_embedding_for_enrollment(face_image_base64: str) -> tuple[list[float], str]:
     try:
         img = _decode_base64_image(face_image_base64)
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid image.")
+
+    _ensure_image_brightness(img)
 
     try:
         analyzer = await run_in_threadpool(get_face_analyzer)
@@ -435,6 +467,8 @@ async def face_login_endpoint(request: FaceLoginRequest, session: Session = Depe
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid image.")
 
+    live_brightness = _ensure_image_brightness(live_img)
+
     username_clean = request.username.lower().strip()
     if not username_clean:
         raise HTTPException(status_code=401, detail="Face verification failed.")
@@ -458,18 +492,22 @@ async def face_login_endpoint(request: FaceLoginRequest, session: Session = Depe
         _face_logger.exception("Error loading local FaceAnalysis model")
         raise HTTPException(status_code=503, detail="Face login is temporarily unavailable.")
 
-    threshold = 0.35
+    threshold = utils.FACE_MATCH_THRESHOLD
     try:
-        live_embedding = await run_in_threadpool(analyzer.embed, live_img)
+        live_embedding, face_box_width = await run_in_threadpool(_embed_live_image, analyzer, live_img)
         similarity = cosine_similarity_from_embeddings(user.face_embedding, live_embedding)
         is_same = similarity > threshold
         _face_logger.info(
-            "1:1 face match for '%s': similarity=%.4f threshold=%.2f version=%s match=%s",
+            "1:1 face match for '%s': similarity=%.4f threshold=%.4g version=%s match=%s size=%dx%d brightness=%.1f face_box_w=%s",
             username_clean,
             similarity,
             threshold,
             FACE_MODEL_VERSION,
             is_same,
+            live_img.width,
+            live_img.height,
+            live_brightness,
+            face_box_width if face_box_width is not None else "n/a",
         )
     except NoFaceDetectedError:
         _face_logger.info("No face detected in live image for user '%s'", username_clean)
