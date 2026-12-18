@@ -173,7 +173,15 @@
                                 style="display: none; margin: 0 auto;">
                                 <video id="face-login-video" autoplay playsinline class="webcam-preview"></video>
                                 <canvas id="face-login-canvas" width="640" height="480" style="display: none;"></canvas>
-                                <div id="face-liveness-overlay" class="face-liveness-overlay hidden">Look straight at the camera</div>
+                                <div id="face-liveness-overlay" class="face-liveness-overlay hidden">
+                                    <div id="face-liveness-text">Look straight at the camera</div>
+                                    <div class="face-liveness-progress-row">
+                                        <div class="face-liveness-progress-track">
+                                            <div id="face-liveness-progress-bar" class="face-liveness-progress-bar"></div>
+                                        </div>
+                                        <span id="face-liveness-countdown" class="face-liveness-countdown"></span>
+                                    </div>
+                                </div>
                                 <div class="face-scanner-line"></div>
                             </div>
                         </div>
@@ -1123,7 +1131,7 @@
     </button>
 
     <!-- Script loading -->
-    <script src="app.js?v=1.0.6"></script>
+    <script src="app.js?v=1.0.7"></script>
 </body>
 
 </html>

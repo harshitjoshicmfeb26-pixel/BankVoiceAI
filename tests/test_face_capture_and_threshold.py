@@ -79,7 +79,7 @@ def test_face_login_uses_configured_threshold(client, monkeypatch):
             self.idx = 0
 
         def analyze_frame(self, _img):
-            yaw = 0.01 if self.idx < 3 else 0.28 * auth_router.YAW_SIGN
+            yaw = 0.01 if self.idx < 3 else 0.40 * auth_router.YAW_SIGN
             self.idx = (self.idx + 1) % 10
             return {"embedding": list(live_vec), "face_box_w": 184, "face_count": 1, "yaw": yaw}
 
@@ -170,7 +170,7 @@ def test_dark_frame_rejected_without_lockout_or_model_run(client, monkeypatch):
             self.idx = 0
 
         def analyze_frame(self, _img):
-            yaw = 0.01 if self.idx < 3 else 0.28 * auth_router.YAW_SIGN
+            yaw = 0.01 if self.idx < 3 else 0.40 * auth_router.YAW_SIGN
             self.idx = (self.idx + 1) % 10
             return {"embedding": list(enrolled_vec), "face_box_w": 160, "face_count": 1, "yaw": yaw}
 
@@ -197,7 +197,7 @@ def test_face_match_log_includes_size_brightness_and_box_width(client, monkeypat
             self.idx = 0
 
         def analyze_frame(self, _img):
-            yaw = 0.01 if self.idx < 3 else 0.28 * auth_router.YAW_SIGN
+            yaw = 0.01 if self.idx < 3 else 0.40 * auth_router.YAW_SIGN
             self.idx = (self.idx + 1) % 10
             return {"embedding": list(enrolled_vec), "face_box_w": 172, "face_count": 1, "yaw": yaw}
 

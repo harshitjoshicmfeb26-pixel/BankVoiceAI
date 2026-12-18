@@ -63,6 +63,9 @@ const faceLoginCameraToggleBtn = document.getElementById('face-login-camera-togg
 const faceLoginCaptureBtn = document.getElementById('face-login-capture-btn');
 const faceLoginStatus = document.getElementById('face-login-status');
 const faceLivenessOverlay = document.getElementById('face-liveness-overlay');
+const faceLivenessText = document.getElementById('face-liveness-text');
+const faceLivenessProgressBar = document.getElementById('face-liveness-progress-bar');
+const faceLivenessCountdown = document.getElementById('face-liveness-countdown');
 
 const faceRegisterCameraContainer = document.getElementById('face-register-camera-container');
 const faceRegisterVideo = document.getElementById('face-register-video');
@@ -3151,20 +3154,60 @@ function waitForVideoReady(videoEl, maxWaitMs = 2000) {
     });
 }
 
-function getLivenessInstructionForFrame(frameIdx, totalFrames, neutralCount, steps) {
-    if (frameIdx < neutralCount) {
-        return 'Look straight at the camera';
+function getLivenessInstructionText(phaseType) {
+    if (phaseType === 'left') {
+        return 'Turn your head slightly to YOUR LEFT (about 30 degrees), keep your face in view';
     }
-    const cleanSteps = (Array.isArray(steps) && steps.length > 0) ? steps : ['left'];
-    if (cleanSteps.length === 1) {
-        return `Turn your head to YOUR ${cleanSteps[0].toUpperCase()}`;
+    if (phaseType === 'right') {
+        return 'Turn your head slightly to YOUR RIGHT (about 30 degrees), keep your face in view';
     }
-    const remaining = Math.max(1, totalFrames - neutralCount);
-    const step1Count = Math.ceil(remaining / 2);
-    if (frameIdx < neutralCount + step1Count) {
-        return `Turn your head to YOUR ${cleanSteps[0].toUpperCase()}`;
+    return 'Look straight at the camera';
+}
+
+function buildLivenessFrameSchedule(challenge) {
+    const intervalMs = challenge.interval_ms || 400;
+    let phases = Array.isArray(challenge.phases) && challenge.phases.length > 0 ? challenge.phases : null;
+    if (!phases) {
+        const neutralMs = challenge.neutral_ms || 1200;
+        const stepMs = challenge.step_ms || 2400;
+        const steps = Array.isArray(challenge.steps) && challenge.steps.length > 0 ? challenge.steps : ['left'];
+        phases = [{ type: 'neutral', duration_ms: neutralMs, frames: Math.max(1, Math.round(neutralMs / intervalMs)) }];
+        for (const step of steps) {
+            phases.push({ type: step, duration_ms: stepMs, frames: Math.max(1, Math.round(stepMs / intervalMs)) });
+        }
     }
-    return `Now turn to YOUR ${cleanSteps[1].toUpperCase()}`;
+
+    const schedule = [];
+    for (let pIdx = 0; pIdx < phases.length; pIdx++) {
+        const ph = phases[pIdx];
+        const phaseFrames = ph.frames || Math.max(1, Math.round((ph.duration_ms || intervalMs) / intervalMs));
+        const instruction = getLivenessInstructionText(ph.type);
+        for (let f = 0; f < phaseFrames; f++) {
+            const remainingMs = (phaseFrames - f) * intervalMs;
+            schedule.push({
+                phaseIdx: pIdx,
+                phaseType: ph.type,
+                instruction,
+                frameInPhase: f,
+                phaseFrameCount: phaseFrames,
+                remainingSec: remainingMs / 1000
+            });
+        }
+    }
+    return schedule;
+}
+
+function updateLivenessOverlay(item) {
+    if (!faceLivenessOverlay) return;
+    if (faceLivenessText) faceLivenessText.textContent = item.instruction;
+    if (faceLivenessProgressBar) {
+        const pct = Math.round(((item.frameInPhase + 1) / item.phaseFrameCount) * 100);
+        faceLivenessProgressBar.style.width = `${pct}%`;
+    }
+    if (faceLivenessCountdown) {
+        faceLivenessCountdown.textContent = `${item.remainingSec.toFixed(1)}s`;
+    }
+    faceLivenessOverlay.classList.remove('hidden');
 }
 
 async function startFaceLoginCamera() {
@@ -3215,7 +3258,9 @@ async function startFaceLoginCamera() {
         faceLoginCameraToggleBtn.parentElement.classList.add('scanning');
 
         if (faceLivenessOverlay) {
-            faceLivenessOverlay.textContent = 'Look straight at the camera';
+            if (faceLivenessText) faceLivenessText.textContent = 'Look straight at the camera';
+            if (faceLivenessProgressBar) faceLivenessProgressBar.style.width = '0%';
+            if (faceLivenessCountdown) faceLivenessCountdown.textContent = '';
             faceLivenessOverlay.classList.remove('hidden');
         }
         faceLoginStatus.textContent = 'Look straight at the camera';
@@ -3321,7 +3366,9 @@ function stopLoginCamera() {
     faceLoginCameraContainer.style.display = 'none';
     if (faceLivenessOverlay) {
         faceLivenessOverlay.classList.add('hidden');
-        faceLivenessOverlay.textContent = '';
+        if (faceLivenessText) faceLivenessText.textContent = '';
+        if (faceLivenessProgressBar) faceLivenessProgressBar.style.width = '0%';
+        if (faceLivenessCountdown) faceLivenessCountdown.textContent = '';
     }
     faceLoginCaptureBtn.classList.add('hidden');
     faceLoginCameraToggleBtn.innerHTML = '<i class="fa-solid fa-camera"></i>';
@@ -3336,10 +3383,9 @@ async function triggerAutoFaceLogin(challenge, targetUsername) {
         return;
     }
 
-    const totalFrames = challenge.frames || 10;
-    const intervalMs = challenge.interval_ms || 350;
-    const neutralCount = Math.max(2, Math.round(1000 / intervalMs));
-    const steps = challenge.steps || ['left'];
+    const schedule = buildLivenessFrameSchedule(challenge);
+    const totalFrames = schedule.length;
+    const intervalMs = challenge.interval_ms || 400;
     const capturedFrames = [];
     let darkCount = 0;
 
@@ -3347,12 +3393,9 @@ async function triggerAutoFaceLogin(challenge, targetUsername) {
         for (let i = 0; i < totalFrames; i++) {
             if (faceLoginCaptureCancelled || !faceLoginStream) return;
 
-            const instruction = getLivenessInstructionForFrame(i, totalFrames, neutralCount, steps);
-            if (faceLivenessOverlay) {
-                faceLivenessOverlay.textContent = instruction;
-                faceLivenessOverlay.classList.remove('hidden');
-            }
-            faceLoginStatus.textContent = `${instruction} (${i + 1}/${totalFrames})`;
+            const item = schedule[i];
+            updateLivenessOverlay(item);
+            faceLoginStatus.textContent = `${item.instruction} (${i + 1}/${totalFrames})`;
             faceLoginStatus.className = 'face-login-status processing';
 
             const frameBase64 = getBase64Image(faceLoginVideo, faceLoginCanvas);

@@ -61,7 +61,7 @@ class _StubFaceAnalyzer:
 
     def analyze_frame(self, image_source):
         vec = self.embed(image_source)
-        yaw = 0.01 if self._frame_idx < 3 else 0.28 * auth_router.YAW_SIGN
+        yaw = 0.01 if self._frame_idx < 3 else 0.40 * auth_router.YAW_SIGN
         self._frame_idx = (self._frame_idx + 1) % 10
         return {"embedding": vec, "face_box_w": 150, "face_count": 1, "yaw": yaw}
 
