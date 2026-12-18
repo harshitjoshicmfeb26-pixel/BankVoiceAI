@@ -14,6 +14,7 @@ Runbook for the single future AWS EC2 deployment after all planned phases are me
    git log -1 --oneline
    ```
    Save that commit hash in your deployment notes before pulling `main`.
+   - If the GitHub repository has been made private, configure a read-only deploy key (or access token) on the server before running `git pull`.
 
 2. **Do NOT delete, drop, or reset the server database** (`postgres_data` Docker volume or the `banking` database).
    - It still stores users' legacy raw `face_image` photos, which the Phase 4 backfill needs to convert to `vector(128)` embeddings without losing existing enrollments, balances, or transaction history.
@@ -107,8 +108,9 @@ Runbook for the single future AWS EC2 deployment after all planned phases are me
   ```
   What `scripts/download_models.py` downloads and verifies:
   - **Multilingual MiniLM** (`paraphrase-multilingual-MiniLM-L12-v2`) → `./local_models/multilingual_minilm` (`/app/local_models`)
-  - **YuNet & SFace** (`opencv/face_detection_yunet` `face_detection_yunet_2023mar.onnx` and `opencv/face_recognition_sface` `face_recognition_sface_2021dec.onnx`, plus legacy HF files) → `HF_HOME` (`/app/.cache/huggingface`, persistent `hf_cache` volume)
+  - **YuNet & SFace** (`opencv/face_detection_yunet` `face_detection_yunet_2023mar.onnx` and `opencv/face_recognition_sface` `face_recognition_sface_2021dec.onnx`) → `HF_HOME` (`/app/.cache/huggingface`, persistent `hf_cache` volume)
   - **Silent-Face-Anti-Spoofing** (`2.7_80x80_MiniFASNetV2.pth` and `4_0_0_80x80_MiniFASNetV1SE.pth` from `minivision-ai/Silent-Face-Anti-Spoofing`, SHA-256 verified) → `./local_models/antispoof` (`/app/local_models`)
+  - *(Legacy `biometric-ai-lab/Face_Recognition` weights are skipped by default; pass `--include-legacy` only if running `scripts/evaluate_face_threshold.py --backend legacy`.)*
 - **Start / upgrade containers (runs `init_db()` migrations automatically):**
   ```bash
   docker compose --env-file .env.aws up -d --build
@@ -143,13 +145,14 @@ Execute these steps immediately after the updated `app` container is healthy (`d
    ./deploy/backup/restore_check.sh ~/nidhivani_backups/<NEW_POST_BACKFILL_DUMP>.dump
    ```
 
-6. **Securely delete OLD backups that still contain raw face photos:**
+6. **Securely delete OLD backups and pre-backfill AWS snapshots that still contain raw face photos:**
    - Remove every pre-backfill `banking_*.dump` file created before step 3 so raw `face_image` photos do not persist on disk:
      ```bash
      ls -lh ~/nidhivani_backups/
      shred -u ~/nidhivani_backups/<OLD_PRE_BACKFILL_DUMP>.dump   # fallback if shred unavailable: rm -f
      ```
    - Confirm only post-backfill backups remain in `~/nidhivani_backups/`.
+   - Also delete any EBS snapshots or AMIs of this server taken before the backfill (`AWS Console -> EC2 -> Snapshots / AMIs`), since they contain the raw face photos too.
 
 ---
 
@@ -195,7 +198,41 @@ Then verify in a browser at your configured `https://<your-domain>` endpoint (wi
 
 ---
 
-## 5. Template for Future Phases (Copy for Phases 5–8)
+## 5. Rollback
+
+### Code-Only Rollback (Normal Case)
+Because Phases 1–4 schema migrations only add nullable/defaulted columns (and preserve `face_image`), older application code still runs cleanly against the updated database schema without dropping columns. To return to the commit recorded in **Before You Start**:
+
+```bash
+cd ~/BankVoiceAI
+git checkout <recorded-commit>
+docker compose --env-file .env.aws up -d --build
+docker compose --env-file .env.aws ps
+```
+When returning cleanly to `main` later, run `git checkout main`.
+
+### Database Restore (Only If Data Is Damaged)
+Only restore the database if data was corrupted or lost—not for an application-only rollback:
+
+```bash
+# 1. Stop the app container so no connections or writes hit PostgreSQL during restore
+docker compose --env-file .env.aws stop app
+
+# 2. Restore the verified pre-deploy dump into the target database (settings from .env.aws)
+set -a && source .env.aws && set +a
+docker compose --env-file .env.aws exec -T db pg_restore \
+  -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-banking}" \
+  --clean --if-exists --exit-on-error < ~/nidhivani_backups/<PRE_DEPLOY_DUMP>.dump
+
+# 3. Start the app container again
+docker compose --env-file .env.aws up -d app
+```
+
+> **Warning:** Restoring a pre-backfill backup brings the legacy raw `face_image` photos back into PostgreSQL. After recovering, you **must repeat the Phase 4 backfill (`--apply`) and old-backup/EBS-snapshot deletion** (Section 3) before keeping Phase 4 live or retaining new pre-backfill copies.
+
+---
+
+## 6. Template for Future Phases (Copy for Phases 5–8)
 
 ```markdown
 ### Phase X (`<prev-tag-or-sha>..<merge-sha>`, tag `<tag-name>`) — <Short Phase Title>

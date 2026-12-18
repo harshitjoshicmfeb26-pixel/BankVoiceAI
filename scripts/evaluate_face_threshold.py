@@ -548,7 +548,12 @@ def build_markdown_report(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Evaluate face verification cosine similarity threshold on LFW.")
-    parser.add_argument("--backend", choices=["legacy", "sface"], default="legacy", help="Face model backend to evaluate")
+    parser.add_argument(
+        "--backend",
+        choices=["legacy", "sface"],
+        default="legacy",
+        help="Face model backend to evaluate (for 'legacy', run 'python scripts/download_models.py --include-legacy' first).",
+    )
     parser.add_argument("--data-dir", type=Path, default=REPO_ROOT / "data" / "lfw")
     parser.add_argument("--cache", type=Path, default=None)
     parser.add_argument("--limit", type=int, default=None, help="Evaluate only first N pairs of each kind")

@@ -4,12 +4,15 @@ Reproducible model downloader for NidhiVani AI (AWS EC2 / Docker deployment).
 Downloads and verifies:
 1. Dense multilingual RAG embedding model:
    sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2 -> local_models/multilingual_minilm
-2. Face recognition models (cached in HF_HOME):
-   biometric-ai-lab/Face_Recognition (revision 89cf83c08cbcaa44dfa5c0787db2765a7c07afd8)
-   - pytorch_model.bin (~504.6 MB)
-   - yolov8s-face-lindevs.onnx (~42.7 MB)
+2. Active face recognition models (cached in HF_HOME):
+   opencv/face_detection_yunet + opencv/face_recognition_sface
+   (Pass --include-legacy to also download biometric-ai-lab/Face_Recognition
+   for scripts/evaluate_face_threshold.py --backend legacy.)
+3. Passive anti-spoofing models -> local_models/antispoof:
+   minivision-ai/Silent-Face-Anti-Spoofing (MiniFASNetV2 + MiniFASNetV1SE)
 """
 
+import argparse
 import hashlib
 import os
 import sys
@@ -43,7 +46,7 @@ ANTISPOOF_FILES = {
 
 
 def download_minilm() -> None:
-    print(f"[1/2] Ensuring multilingual MiniLM model at {MINILM_DIR}...")
+    print(f"[1/3] Ensuring multilingual MiniLM model at {MINILM_DIR}...")
     MINILM_DIR.mkdir(parents=True, exist_ok=True)
     snapshot_download(
         repo_id=MINILM_REPO,
@@ -66,12 +69,15 @@ def download_minilm() -> None:
     print(f"      Verified MiniLM weights: {weights_mb:.1f} MB")
 
 
-def download_face_models() -> None:
-    print(f"[2/2] Pre-caching Face Recognition models (legacy + YuNet + SFace)...")
-    targets = [(FACE_REPO, f, FACE_REVISION) for f in FACE_FILES] + [
+def download_face_models(include_legacy: bool = False) -> None:
+    label = "YuNet + SFace + legacy Face_Recognition" if include_legacy else "YuNet + SFace"
+    print(f"[2/3] Pre-caching Face Recognition models ({label})...")
+    targets = [
         (YUNET_REPO, YUNET_FILE, YUNET_REVISION),
         (SFACE_REPO, SFACE_FILE, SFACE_REVISION),
     ]
+    if include_legacy:
+        targets.extend([(FACE_REPO, f, FACE_REVISION) for f in FACE_FILES])
     total_bytes = 0
     for repo_id, filename, revision in targets:
         path = Path(
@@ -127,12 +133,24 @@ def download_antispoof_models() -> dict[str, Path]:
     return paths
 
 
-if __name__ == "__main__":
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="Download and verify NidhiVani AI ML models.")
+    parser.add_argument(
+        "--include-legacy",
+        action="store_true",
+        help="Also download legacy biometric-ai-lab/Face_Recognition weights (only needed for scripts/evaluate_face_threshold.py --backend legacy).",
+    )
+    args = parser.parse_args(argv)
     try:
         download_minilm()
-        download_face_models()
+        download_face_models(include_legacy=args.include_legacy)
         download_antispoof_models()
         print("All required ML models downloaded and verified.")
+        return 0
     except Exception as exc:
         print(f"ERROR: Model setup failed: {exc}", file=sys.stderr)
-        sys.exit(1)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
