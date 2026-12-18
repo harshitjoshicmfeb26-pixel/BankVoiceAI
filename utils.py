@@ -253,32 +253,45 @@ ANSWER_LOCK_MINUTES = 15
 FACE_MAX_FAILURES = 5
 FACE_LOCK_MINUTES = 15
 DEFAULT_FACE_MATCH_THRESHOLD = 0.36
+DEFAULT_PASSIVE_LIVENESS_MIN_SCORE = 0.5
 
 
-def _load_face_match_threshold() -> float:
-    raw = os.getenv("FACE_MATCH_THRESHOLD")
+def _load_bounded_float_env(env_name: str, default_value: float) -> float:
+    raw = os.getenv(env_name)
     if raw is None or not raw.strip():
-        return DEFAULT_FACE_MATCH_THRESHOLD
+        return default_value
     try:
         value = float(raw)
     except ValueError:
-        logger.warning(
-            "Invalid FACE_MATCH_THRESHOLD=%r; falling back to %.2f",
-            raw,
-            DEFAULT_FACE_MATCH_THRESHOLD,
-        )
-        return DEFAULT_FACE_MATCH_THRESHOLD
+        logger.warning("Invalid %s=%r; falling back to %.2f", env_name, raw, default_value)
+        return default_value
     if not math.isfinite(value) or not (0.0 < value < 1.0):
         logger.warning(
-            "Out-of-range FACE_MATCH_THRESHOLD=%r (must be between 0 and 1); falling back to %.2f",
+            "Out-of-range %s=%r (must be between 0 and 1); falling back to %.2f",
+            env_name,
             raw,
-            DEFAULT_FACE_MATCH_THRESHOLD,
+            default_value,
         )
-        return DEFAULT_FACE_MATCH_THRESHOLD
+        return default_value
     return value
 
 
+def _load_face_match_threshold() -> float:
+    return _load_bounded_float_env("FACE_MATCH_THRESHOLD", DEFAULT_FACE_MATCH_THRESHOLD)
+
+
+def _load_passive_liveness_enforce() -> bool:
+    raw = os.getenv("PASSIVE_LIVENESS_ENFORCE", "false")
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _load_passive_liveness_min_score() -> float:
+    return _load_bounded_float_env("PASSIVE_LIVENESS_MIN_SCORE", DEFAULT_PASSIVE_LIVENESS_MIN_SCORE)
+
+
 FACE_MATCH_THRESHOLD = _load_face_match_threshold()
+PASSIVE_LIVENESS_ENFORCE = _load_passive_liveness_enforce()
+PASSIVE_LIVENESS_MIN_SCORE = _load_passive_liveness_min_score()
 
 # Whitelisted credential lockout schemas so SQL identifiers are never built from untrusted input.
 _LOCKOUT_COLUMN_MAP = {

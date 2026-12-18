@@ -273,14 +273,8 @@ class SFaceAnalysis:
             return image_source.copy()
         raise ValueError("Input must be filepath, PIL Image, or Numpy Array")
 
-    def embed(
-        self,
-        image_source,
-        expand_ratio: float = 0.01,
-        return_box_width: bool = False,
-    ) -> list[float] | tuple[list[float], int]:
-        """Detect the largest face with YuNet, align, extract SFace features, and L2-normalize to 128 floats."""
-        _ = expand_ratio  # Kept for signature compatibility with FaceAnalysis.embed
+    def extract_face(self, image_source) -> dict:
+        """Detect largest face, return normalized 128-d embedding, bbox [x, y, w, h], box width, and BGR image."""
         bgr = self._to_bgr(image_source)
         img_h, img_w = bgr.shape[:2]
 
@@ -290,6 +284,7 @@ class SFaceAnalysis:
             if faces is None or len(faces) == 0:
                 raise NoFaceDetectedError("No face detected in image.")
             best_face = max(faces, key=lambda f: float(f[2]) * float(f[3]))
+            face_box = [float(best_face[0]), float(best_face[1]), float(best_face[2]), float(best_face[3])]
             box_width = max(1, int(round(float(best_face[2]))))
             aligned = self.recognizer.alignCrop(bgr, best_face)
             feat = self.recognizer.feature(aligned)
@@ -299,7 +294,87 @@ class SFaceAnalysis:
         if norm <= 0.0:
             raise RuntimeError("SFace produced a zero-norm embedding vector.")
         vec = vec / norm
-        result = [float(x) for x in vec.tolist()]
+        return {
+            "embedding": [float(x) for x in vec.tolist()],
+            "face_box": face_box,
+            "face_box_w": box_width,
+            "bgr": bgr,
+        }
+
+    def embed(
+        self,
+        image_source,
+        expand_ratio: float = 0.01,
+        return_box_width: bool = False,
+    ) -> list[float] | tuple[list[float], int]:
+        """Detect the largest face with YuNet, align, extract SFace features, and L2-normalize to 128 floats."""
+        _ = expand_ratio  # Kept for signature compatibility with FaceAnalysis.embed
+        extracted = self.extract_face(image_source)
         if return_box_width:
-            return result, box_width
-        return result
+            return extracted["embedding"], extracted["face_box_w"]
+        return extracted["embedding"]
+
+
+class PassiveLivenessChecker:
+    """
+    Passive face anti-spoofing using vendored Silent-Face-Anti-Spoofing MiniFASNet models
+    (2.7_80x80_MiniFASNetV2 + 4_0_0_80x80_MiniFASNetV1SE) on CPU.
+    """
+
+    def __init__(self, model_dir: str | None = None):
+        from collections import OrderedDict
+        from antispoof import CropImage, MODEL_MAPPING, get_kernel, parse_model_name
+        from scripts.download_models import ANTISPOOF_FILES, download_antispoof_models
+
+        self.device = torch.device("cpu")
+        self._cropper = CropImage()
+        self._models: list[tuple[torch.nn.Module, int, int, float | None]] = []
+
+        if model_dir is None:
+            model_paths = download_antispoof_models()
+            ordered_paths = [model_paths[name] for name in ANTISPOOF_FILES]
+        else:
+            ordered_paths = [os.path.join(model_dir, name) for name in ANTISPOOF_FILES]
+
+        for path in ordered_paths:
+            model_name = os.path.basename(str(path))
+            h_input, w_input, model_type, scale = parse_model_name(model_name)
+            kernel_size = get_kernel(h_input, w_input)
+            model = MODEL_MAPPING[model_type](conv6_kernel=kernel_size).to(self.device)
+            state_dict = torch.load(str(path), map_location=self.device)
+            first_key = next(iter(state_dict))
+            if first_key.startswith("module."):
+                clean_state = OrderedDict((k[7:], v) for k, v in state_dict.items())
+                model.load_state_dict(clean_state)
+            else:
+                model.load_state_dict(state_dict)
+            model.eval()
+            self._models.append((model, w_input, h_input, scale))
+
+    def score(self, image_bgr: np.ndarray, face_box) -> float:
+        """
+        Return real_score in [0, 1] (probability of class index 1 = Real Face, averaged across both models
+        per test.py: sum of softmax outputs divided by model count).
+        """
+        bbox = [int(round(float(v))) for v in face_box[:4]]
+        bbox[2] = max(1, bbox[2])
+        bbox[3] = max(1, bbox[3])
+
+        prediction = np.zeros((1, 3), dtype=np.float64)
+        for model, out_w, out_h, scale in self._models:
+            patch = self._cropper.crop(
+                org_img=image_bgr,
+                bbox=bbox,
+                scale=scale,
+                out_w=out_w,
+                out_h=out_h,
+                crop=(scale is not None),
+            )
+            # Matches Silent-Face-Anti-Spoofing/src/data_io/functional.py:to_tensor (BGR float in 0..255, no /255)
+            tensor = torch.from_numpy(patch.transpose((2, 0, 1))).float().unsqueeze(0).to(self.device)
+            with torch.no_grad():
+                logits = model(tensor)
+                probs = F.softmax(logits, dim=1).cpu().numpy()
+            prediction += probs
+
+        return float(prediction[0][1] / len(self._models))

@@ -3129,38 +3129,32 @@ faceRegisterCaptureBtn.addEventListener('click', () => {
     }
 });
 
-// 3. Login Webcam Controller
+// 3. Login Webcam Controller (Silent 3-frame capture)
 let faceLoginAutoTimeout = null;
-let faceLoginCountdownInterval = null;
+let faceLoginCaptureCancelled = false;
 
 async function startFaceLoginCamera() {
+    faceLoginCaptureCancelled = false;
     try {
         faceLoginStream = await navigator.mediaDevices.getUserMedia({
             video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' }
         });
+        if (faceLoginCaptureCancelled) {
+            stopLoginCamera();
+            return;
+        }
         faceLoginVideo.srcObject = faceLoginStream;
         faceLoginCameraContainer.style.display = 'block';
         faceLoginCameraToggleBtn.innerHTML = '<i class="fa-solid fa-camera-slash"></i>';
         faceLoginCameraToggleBtn.parentElement.classList.add('scanning');
 
-        // Start automatic 2-second countdown for scan
-        let secondsLeft = 2;
-        faceLoginStatus.textContent = `Camera active. Aligning face... scanning in ${secondsLeft} seconds...`;
+        faceLoginStatus.textContent = 'Camera active. Hold still...';
         faceLoginStatus.className = 'face-login-status processing';
 
-        faceLoginCountdownInterval = setInterval(() => {
-            secondsLeft--;
-            if (secondsLeft > 0) {
-                faceLoginStatus.textContent = `Camera active. Aligning face... scanning in ${secondsLeft} second${secondsLeft > 1 ? 's' : ''}...`;
-            } else {
-                clearInterval(faceLoginCountdownInterval);
-            }
-        }, 1000);
-
         faceLoginAutoTimeout = setTimeout(async () => {
-            clearInterval(faceLoginCountdownInterval);
+            if (faceLoginCaptureCancelled || !faceLoginStream) return;
             await triggerAutoFaceLogin();
-        }, 2000);
+        }, 1000);
 
     } catch (err) {
         console.error("Webcam access error:", err);
@@ -3247,10 +3241,7 @@ faceLoginCameraToggleBtn.addEventListener('click', async () => {
 });
 
 function stopLoginCamera() {
-    if (faceLoginCountdownInterval) {
-        clearInterval(faceLoginCountdownInterval);
-        faceLoginCountdownInterval = null;
-    }
+    faceLoginCaptureCancelled = true;
     if (faceLoginAutoTimeout) {
         clearTimeout(faceLoginAutoTimeout);
         faceLoginAutoTimeout = null;
@@ -3278,9 +3269,26 @@ async function triggerAutoFaceLogin() {
     faceLoginStatus.textContent = 'Analyzing face patterns... Please hold still...';
     faceLoginStatus.className = 'face-login-status processing';
 
+    const frameCount = 3;
+    const frameIntervalMs = 200;
+    const capturedFrames = [];
+    let darkCount = 0;
+
     try {
-        const liveFaceBase64 = getBase64Image(faceLoginVideo, faceLoginCanvas);
-        if (getCanvasMeanBrightness(faceLoginCanvas) < MIN_CAPTURE_BRIGHTNESS) {
+        for (let i = 0; i < frameCount; i++) {
+            if (faceLoginCaptureCancelled || !faceLoginStream) return;
+            const frameBase64 = getBase64Image(faceLoginVideo, faceLoginCanvas);
+            if (getCanvasMeanBrightness(faceLoginCanvas) < MIN_CAPTURE_BRIGHTNESS) {
+                darkCount++;
+            }
+            capturedFrames.push(frameBase64);
+            if (i < frameCount - 1) {
+                await new Promise((r) => setTimeout(r, frameIntervalMs));
+            }
+        }
+
+        if (faceLoginCaptureCancelled) return;
+        if (darkCount > capturedFrames.length / 2) {
             faceLoginStatus.textContent = DARK_FRAME_MESSAGE;
             faceLoginStatus.className = 'face-login-status error';
             stopLoginCamera();
@@ -3292,7 +3300,7 @@ async function triggerAutoFaceLogin() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 username: targetUsername,
-                face_image_base64: liveFaceBase64
+                frames: capturedFrames
             })
         });
 

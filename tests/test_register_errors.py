@@ -62,8 +62,8 @@ def test_face_login_logs_unknown_username_and_no_face_enrolled(client, caplog):
     face_b64 = _make_dummy_image_b64()
 
     with caplog.at_level(logging.WARNING):
-        unk = client.post("/api/face-login", json={"username": "missing_user", "face_image_base64": face_b64})
-        no_face = client.post("/api/face-login", json={"username": "alice", "face_image_base64": face_b64})
+        unk = client.post("/api/face-login", json={"username": "missing_user", "frames": [face_b64]})
+        no_face = client.post("/api/face-login", json={"username": "alice", "frames": [face_b64]})
 
     assert unk.status_code == 401
     assert no_face.status_code == 401

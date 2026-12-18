@@ -40,7 +40,12 @@ def test_register_and_reset_face_store_128_embedding_and_clear_photo(client, mon
         def embed(self, image_source, expand_ratio=0.01):
             return list(expected_vec)
 
+    class StubLiveness:
+        def score(self, _bgr, _box):
+            return 0.9
+
     monkeypatch.setattr(auth_router, "get_face_analyzer", lambda: StubEmbedder())
+    monkeypatch.setattr(auth_router, "get_passive_liveness_checker", lambda: StubLiveness())
 
     reg_resp = client.post(
         "/api/register",
@@ -113,15 +118,20 @@ def test_face_login_calls_embed_once_and_does_not_call_compare(client, monkeypat
         def compare(self, *args, **kwargs):
             raise AssertionError("compare() must never be called by /api/face-login")
 
-    monkeypatch.setattr(auth_router, "get_face_analyzer", lambda: SingleEmbedAnalyzer())
+    class StubLiveness:
+        def score(self, _bgr, _box):
+            return 0.9
 
-    ok_resp = client.post("/api/face-login", json={"username": "alice", "face_image_base64": face_b64})
+    monkeypatch.setattr(auth_router, "get_face_analyzer", lambda: SingleEmbedAnalyzer())
+    monkeypatch.setattr(auth_router, "get_passive_liveness_checker", lambda: StubLiveness())
+
+    ok_resp = client.post("/api/face-login", json={"username": "alice", "frames": [face_b64]})
     assert ok_resp.status_code == 200
     assert calls["embed"] == 1
     assert ok_resp.json()["token"]
 
     mode["vec"] = _unit_vec(8, 1.0)
-    bad_resp = client.post("/api/face-login", json={"username": "alice", "face_image_base64": face_b64})
+    bad_resp = client.post("/api/face-login", json={"username": "alice", "frames": [face_b64]})
     assert bad_resp.status_code == 401
     assert bad_resp.json() == {"detail": "Face verification failed."}
     assert calls["embed"] == 2
@@ -137,7 +147,7 @@ def test_missing_or_mismatched_version_returns_401_without_incrementing_failures
 
     # 1. No embedding stored
     with caplog.at_level(logging.WARNING):
-        r1 = client.post("/api/face-login", json={"username": "alice", "face_image_base64": face_b64})
+        r1 = client.post("/api/face-login", json={"username": "alice", "frames": [face_b64]})
     assert r1.status_code == 401
     assert r1.json() == {"detail": "Face verification failed."}
 
@@ -150,7 +160,7 @@ def test_missing_or_mismatched_version_returns_401_without_incrementing_failures
         session.commit()
 
     with caplog.at_level(logging.WARNING):
-        r2 = client.post("/api/face-login", json={"username": "alice", "face_image_base64": face_b64})
+        r2 = client.post("/api/face-login", json={"username": "alice", "frames": [face_b64]})
     assert r2.status_code == 401
     assert r2.json() == {"detail": "Face verification failed."}
 
@@ -170,7 +180,12 @@ def test_no_endpoint_exposes_face_fields(client, monkeypatch):
         def embed(self, image_source, expand_ratio=0.01):
             return _unit_vec(2, 1.0)
 
+    class StubLiveness:
+        def score(self, _bgr, _box):
+            return 0.9
+
     monkeypatch.setattr(auth_router, "get_face_analyzer", lambda: StubEmbedder())
+    monkeypatch.setattr(auth_router, "get_passive_liveness_checker", lambda: StubLiveness())
 
     reg = client.post(
         "/api/register",
@@ -187,7 +202,7 @@ def test_no_endpoint_exposes_face_fields(client, monkeypatch):
     )
     login = client.post("/api/login", json={"username": "leakcheckuser", "password": "password123"})
     token = login.json()["token"]
-    face_login = client.post("/api/face-login", json={"username": "leakcheckuser", "face_image_base64": face_b64})
+    face_login = client.post("/api/face-login", json={"username": "leakcheckuser", "frames": [face_b64]})
     state = client.get(
         "/api/state",
         params={"username": "leakcheckuser"},

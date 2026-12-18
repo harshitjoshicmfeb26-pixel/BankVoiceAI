@@ -65,6 +65,10 @@ def test_face_login_uses_configured_threshold(client, monkeypatch):
         session.add(alice)
         session.commit()
 
+    class _StubLiveness:
+        def score(self, _bgr, _box):
+            return 0.9
+
     class _StubEmbedAnalyzer:
         def embed(self, _img, return_box_width=False):
             if return_box_width:
@@ -72,15 +76,16 @@ def test_face_login_uses_configured_threshold(client, monkeypatch):
             return list(live_vec)
 
     monkeypatch.setattr(auth_router, "get_face_analyzer", lambda: _StubEmbedAnalyzer())
+    monkeypatch.setattr(auth_router, "get_passive_liveness_checker", lambda: _StubLiveness())
 
     # Below similarity (0.35 < 0.60) -> passes
     monkeypatch.setattr(utils, "FACE_MATCH_THRESHOLD", 0.35)
-    ok_resp = client.post("/api/face-login", json={"username": "alice", "face_image_base64": bright_img})
+    ok_resp = client.post("/api/face-login", json={"username": "alice", "frames": [bright_img]})
     assert ok_resp.status_code == 200
 
     # Above similarity (0.75 > 0.60) -> fails 401
     monkeypatch.setattr(utils, "FACE_MATCH_THRESHOLD", 0.75)
-    fail_resp = client.post("/api/face-login", json={"username": "alice", "face_image_base64": bright_img})
+    fail_resp = client.post("/api/face-login", json={"username": "alice", "frames": [bright_img]})
     assert fail_resp.status_code == 401
 
 
@@ -107,7 +112,7 @@ def test_dark_frame_rejected_without_lockout_or_model_run(client, monkeypatch):
     monkeypatch.setattr(auth_router, "get_face_analyzer", _forbid_analyzer)
 
     # 1. Face login dark image
-    login_resp = client.post("/api/face-login", json={"username": "alice", "face_image_base64": dark_img})
+    login_resp = client.post("/api/face-login", json={"username": "alice", "frames": [dark_img]})
     assert login_resp.status_code == 400
     assert login_resp.json()["detail"] == "Image too dark. Please add light and try again."
     assert analyzer_calls["count"] == 0
@@ -159,8 +164,13 @@ def test_dark_frame_rejected_without_lockout_or_model_run(client, monkeypatch):
                 return list(enrolled_vec), 160
             return list(enrolled_vec)
 
+    class _StubLiveness:
+        def score(self, _bgr, _box):
+            return 0.9
+
     monkeypatch.setattr(auth_router, "get_face_analyzer", lambda: _PassAnalyzer())
-    ok_resp = client.post("/api/face-login", json={"username": "alice", "face_image_base64": bright_img})
+    monkeypatch.setattr(auth_router, "get_passive_liveness_checker", lambda: _StubLiveness())
+    ok_resp = client.post("/api/face-login", json={"username": "alice", "frames": [bright_img]})
     assert ok_resp.status_code == 200
 
 
@@ -178,18 +188,26 @@ def test_face_match_log_includes_size_brightness_and_box_width(client, monkeypat
         session.commit()
 
     class _DetailedStubAnalyzer:
-        def embed(self, _img, return_box_width=False):
-            if return_box_width:
-                return list(enrolled_vec), 172
-            return list(enrolled_vec)
+        def extract_face(self, img):
+            return {
+                "embedding": list(enrolled_vec),
+                "face_box": [0.0, 0.0, 172.0, 180.0],
+                "face_box_w": 172,
+                "bgr": inference.SFaceAnalysis._to_bgr(img),
+            }
+
+    class _StubLiveness:
+        def score(self, _bgr, _box):
+            return 0.85
 
     monkeypatch.setattr(auth_router, "get_face_analyzer", lambda: _DetailedStubAnalyzer())
+    monkeypatch.setattr(auth_router, "get_passive_liveness_checker", lambda: _StubLiveness())
     caplog.clear()
     with caplog.at_level(logging.INFO, logger="bankvoiceai.face"):
-        resp = client.post("/api/face-login", json={"username": "alice", "face_image_base64": bright_img})
+        resp = client.post("/api/face-login", json={"username": "alice", "frames": [bright_img]})
     assert resp.status_code == 200
 
-    match_logs = [rec.message for rec in caplog.records if "1:1 face match" in rec.message]
+    match_logs = [rec.message for rec in caplog.records if "1:1 face login" in rec.message]
     assert len(match_logs) == 1
     line = match_logs[0]
     assert "size=128x96" in line
