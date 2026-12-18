@@ -47,7 +47,6 @@ class _StubFaceAnalyzer:
         self.embed_vec = embed_vec if embed_vec is not None else _unit_vec(0, 1.0)
         self.detect_ok = detect_ok
         self.raise_on_embed = raise_on_embed
-        self._frame_idx = 0
 
     def embed(self, image_source, expand_ratio=0.01):
         if self.raise_on_embed is not None:
@@ -58,21 +57,6 @@ class _StubFaceAnalyzer:
                 raise no_face_cls("No face detected in image.")
             raise RuntimeError("No face detected in image.")
         return list(self.embed_vec)
-
-    def analyze_frame(self, image_source):
-        vec = self.embed(image_source)
-        yaw = 0.01 if self._frame_idx < 3 else 0.28 * auth_router.YAW_SIGN
-        self._frame_idx = (self._frame_idx + 1) % 10
-        return {"embedding": vec, "face_box_w": 150, "face_count": 1, "yaw": yaw}
-
-
-def _face_login_with_challenge(client, monkeypatch, username: str, frames: list[str]):
-    monkeypatch.setattr(auth_router.secrets, "choice", lambda _seq: ("left",))
-    ch = client.post("/api/face-challenge", json={"username": username}).json()
-    return client.post(
-        "/api/face-login",
-        json={"username": username, "challenge_id": ch["challenge_id"], "frames": frames},
-    )
 
 
 def test_face_login_requires_username_and_disables_1_to_n(client, monkeypatch):
@@ -87,25 +71,30 @@ def test_face_login_requires_username_and_disables_1_to_n(client, monkeypatch):
 
     monkeypatch.setattr(auth_router, "get_face_analyzer", counting_get_analyzer)
 
-    resp = client.post("/api/face-login", json={"challenge_id": "abc", "frames": [face_b64] * 10})
+    resp = client.post("/api/face-login", json={"face_image_base64": face_b64})
     assert resp.status_code == 422
     assert analyzer_calls["count"] == 0
 
 
 def test_face_login_generic_401_for_all_failure_modes(client, monkeypatch):
     face_b64 = _make_dummy_image_b64()
-    frames = [face_b64] * 10
 
     # 1. Unknown user
-    resp_unknown = _face_login_with_challenge(client, monkeypatch, "no_such_user", frames)
+    resp_unknown = client.post(
+        "/api/face-login",
+        json={"username": "no_such_user", "face_image_base64": face_b64},
+    )
 
     # 2. User with no face enrolled (alice starts with face_embedding=None)
-    resp_no_enrolled = _face_login_with_challenge(client, monkeypatch, "alice", frames)
+    resp_no_enrolled = client.post(
+        "/api/face-login",
+        json={"username": "alice", "face_image_base64": face_b64},
+    )
 
     # Enroll alice with embedding [1, 0, ...]
     _enroll_alice_face(_unit_vec(0, 1.0))
 
-    # 3. No face detected in live frames
+    # 3. No face detected in live image
     no_face_cls = getattr(inference, "NoFaceDetectedError", None)
     assert no_face_cls is not None, "NoFaceDetectedError must exist in inference.py"
     monkeypatch.setattr(
@@ -113,7 +102,10 @@ def test_face_login_generic_401_for_all_failure_modes(client, monkeypatch):
         "get_face_analyzer",
         lambda: _StubFaceAnalyzer(raise_on_embed=no_face_cls("No face")),
     )
-    resp_no_face = _face_login_with_challenge(client, monkeypatch, "alice", frames)
+    resp_no_face = client.post(
+        "/api/face-login",
+        json={"username": "alice", "face_image_base64": face_b64},
+    )
 
     # 4. Below-threshold mismatch (orthogonal vector [0, 1, 0, ...] -> cosine similarity 0.0)
     monkeypatch.setattr(
@@ -121,7 +113,10 @@ def test_face_login_generic_401_for_all_failure_modes(client, monkeypatch):
         "get_face_analyzer",
         lambda: _StubFaceAnalyzer(embed_vec=_unit_vec(1, 1.0)),
     )
-    resp_mismatch = _face_login_with_challenge(client, monkeypatch, "alice", frames)
+    resp_mismatch = client.post(
+        "/api/face-login",
+        json={"username": "alice", "face_image_base64": face_b64},
+    )
 
     for resp in (resp_unknown, resp_no_enrolled, resp_no_face, resp_mismatch):
         assert resp.status_code == 401
@@ -131,14 +126,16 @@ def test_face_login_generic_401_for_all_failure_modes(client, monkeypatch):
         assert "threshold" not in raw_lower
 
     # Invalid image returns fixed 400 detail
-    bad_img = _face_login_with_challenge(client, monkeypatch, "alice", ["!!!not-valid-base64!!!"] * 10)
+    bad_img = client.post(
+        "/api/face-login",
+        json={"username": "alice", "face_image_base64": "!!!not-valid-base64!!!"},
+    )
     assert bad_img.status_code == 400
     assert bad_img.json() == {"detail": "Invalid image."}
 
 
 def test_face_login_lockout_and_unknown_user_never_locked(client, monkeypatch):
     face_b64 = _make_dummy_image_b64()
-    frames = [face_b64] * 10
     _enroll_alice_face(_unit_vec(0, 1.0))
 
     monkeypatch.setattr(
@@ -148,11 +145,11 @@ def test_face_login_lockout_and_unknown_user_never_locked(client, monkeypatch):
     )
 
     for _ in range(4):
-        r = _face_login_with_challenge(client, monkeypatch, "alice", frames)
+        r = client.post("/api/face-login", json={"username": "alice", "face_image_base64": face_b64})
         assert r.status_code == 401
 
     # 5th failure triggers 423 lockout
-    fifth = _face_login_with_challenge(client, monkeypatch, "alice", frames)
+    fifth = client.post("/api/face-login", json={"username": "alice", "face_image_base64": face_b64})
     assert fifth.status_code == 423
     assert "locked" in fifth.json()["detail"].lower()
 
@@ -164,13 +161,16 @@ def test_face_login_lockout_and_unknown_user_never_locked(client, monkeypatch):
         return _StubFaceAnalyzer(embed_vec=_unit_vec(0, 1.0))
 
     monkeypatch.setattr(auth_router, "get_face_analyzer", fail_if_called)
-    locked_correct = _face_login_with_challenge(client, monkeypatch, "alice", frames)
+    locked_correct = client.post(
+        "/api/face-login",
+        json={"username": "alice", "face_image_base64": face_b64},
+    )
     assert locked_correct.status_code == 423
     assert called["count"] == 0
 
     # Unknown username must never get 423 even after 6+ attempts
     for _ in range(6):
-        unk = _face_login_with_challenge(client, monkeypatch, "ghost_user", frames)
+        unk = client.post("/api/face-login", json={"username": "ghost_user", "face_image_base64": face_b64})
         assert unk.status_code == 401
 
     # Expiring lock restores access
@@ -187,14 +187,13 @@ def test_face_login_lockout_and_unknown_user_never_locked(client, monkeypatch):
         "get_face_analyzer",
         lambda: _StubFaceAnalyzer(embed_vec=_unit_vec(0, 1.0)),
     )
-    recovered = _face_login_with_challenge(client, monkeypatch, "alice", frames)
+    recovered = client.post("/api/face-login", json={"username": "alice", "face_image_base64": face_b64})
     assert recovered.status_code == 200
     assert recovered.json()["token"]
 
 
 def test_face_login_success_returns_token_and_resets_failures(client, monkeypatch):
     face_b64 = _make_dummy_image_b64()
-    frames = [face_b64] * 10
     _enroll_alice_face(_unit_vec(0, 1.0))
 
     monkeypatch.setattr(
@@ -203,7 +202,9 @@ def test_face_login_success_returns_token_and_resets_failures(client, monkeypatc
         lambda: _StubFaceAnalyzer(embed_vec=_unit_vec(1, 1.0)),
     )
     for _ in range(2):
-        assert _face_login_with_challenge(client, monkeypatch, "alice", frames).status_code == 401
+        assert client.post(
+            "/api/face-login", json={"username": "alice", "face_image_base64": face_b64}
+        ).status_code == 401
 
     with Session(engine) as session:
         alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
@@ -215,7 +216,7 @@ def test_face_login_success_returns_token_and_resets_failures(client, monkeypatc
         "get_face_analyzer",
         lambda: _StubFaceAnalyzer(embed_vec=_unit_vec(0, 1.0)),
     )
-    ok = _face_login_with_challenge(client, monkeypatch, "alice", frames)
+    ok = client.post("/api/face-login", json={"username": "alice", "face_image_base64": face_b64})
     assert ok.status_code == 200
     data = ok.json()
     assert data["success"] is True
@@ -237,7 +238,10 @@ def test_face_login_model_load_failure_returns_503_without_details(client, monke
 
     monkeypatch.setattr(auth_router, "get_face_analyzer", broken_loader)
 
-    resp = _face_login_with_challenge(client, monkeypatch, "alice", [face_b64] * 10)
+    resp = client.post(
+        "/api/face-login",
+        json={"username": "alice", "face_image_base64": face_b64},
+    )
     assert resp.status_code == 503
     assert resp.json() == {"detail": "Face login is temporarily unavailable."}
     assert "secret-hf-hub-internal-path-error" not in resp.text

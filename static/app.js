@@ -62,7 +62,6 @@ const faceLoginCanvas = document.getElementById('face-login-canvas');
 const faceLoginCameraToggleBtn = document.getElementById('face-login-camera-toggle-btn');
 const faceLoginCaptureBtn = document.getElementById('face-login-capture-btn');
 const faceLoginStatus = document.getElementById('face-login-status');
-const faceLivenessOverlay = document.getElementById('face-liveness-overlay');
 
 const faceRegisterCameraContainer = document.getElementById('face-register-camera-container');
 const faceRegisterVideo = document.getElementById('face-register-video');
@@ -3130,107 +3129,43 @@ faceRegisterCaptureBtn.addEventListener('click', () => {
     }
 });
 
-// 3. Login Webcam Controller (Challenge-Response Liveness)
-let faceLoginCaptureCancelled = false;
-
-function waitForVideoReady(videoEl, maxWaitMs = 2000) {
-    return new Promise((resolve) => {
-        if (videoEl.readyState >= 2 && videoEl.videoWidth > 0) {
-            resolve();
-            return;
-        }
-        const start = Date.now();
-        const check = () => {
-            if ((videoEl.readyState >= 2 && videoEl.videoWidth > 0) || (Date.now() - start >= maxWaitMs) || faceLoginCaptureCancelled) {
-                resolve();
-                return;
-            }
-            setTimeout(check, 50);
-        };
-        check();
-    });
-}
-
-function getLivenessInstructionForFrame(frameIdx, totalFrames, neutralCount, steps) {
-    if (frameIdx < neutralCount) {
-        return 'Look straight at the camera';
-    }
-    const cleanSteps = (Array.isArray(steps) && steps.length > 0) ? steps : ['left'];
-    if (cleanSteps.length === 1) {
-        return `Turn your head to YOUR ${cleanSteps[0].toUpperCase()}`;
-    }
-    const remaining = Math.max(1, totalFrames - neutralCount);
-    const step1Count = Math.ceil(remaining / 2);
-    if (frameIdx < neutralCount + step1Count) {
-        return `Turn your head to YOUR ${cleanSteps[0].toUpperCase()}`;
-    }
-    return `Now turn to YOUR ${cleanSteps[1].toUpperCase()}`;
-}
+// 3. Login Webcam Controller
+let faceLoginAutoTimeout = null;
+let faceLoginCountdownInterval = null;
 
 async function startFaceLoginCamera() {
-    const targetUsername = getTargetFaceUsername();
-    if (!targetUsername) {
-        faceLoginStatus.textContent = 'Please type or say your username first.';
-        faceLoginStatus.className = 'face-login-status error';
-        return;
-    }
-
-    faceLoginCaptureCancelled = false;
-    faceLoginStatus.textContent = 'Preparing liveness check...';
-    faceLoginStatus.className = 'face-login-status processing';
-
-    let challenge;
-    try {
-        const challengeResp = await fetch('/api/face-challenge', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ username: targetUsername })
-        });
-        if (!challengeResp.ok) {
-            let err = {};
-            try { err = await challengeResp.json(); } catch (_) {}
-            faceLoginStatus.textContent = err.detail || 'Could not start face login.';
-            faceLoginStatus.className = 'face-login-status error';
-            return;
-        }
-        challenge = await challengeResp.json();
-    } catch (err) {
-        console.error('Face challenge error:', err);
-        faceLoginStatus.textContent = 'Server communication error starting face login.';
-        faceLoginStatus.className = 'face-login-status error';
-        return;
-    }
-
     try {
         faceLoginStream = await navigator.mediaDevices.getUserMedia({
             video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' }
         });
-        if (faceLoginCaptureCancelled) {
-            stopLoginCamera();
-            return;
-        }
         faceLoginVideo.srcObject = faceLoginStream;
         faceLoginCameraContainer.style.display = 'block';
         faceLoginCameraToggleBtn.innerHTML = '<i class="fa-solid fa-camera-slash"></i>';
         faceLoginCameraToggleBtn.parentElement.classList.add('scanning');
 
-        if (faceLivenessOverlay) {
-            faceLivenessOverlay.textContent = 'Look straight at the camera';
-            faceLivenessOverlay.classList.remove('hidden');
-        }
-        faceLoginStatus.textContent = 'Look straight at the camera';
+        // Start automatic 2-second countdown for scan
+        let secondsLeft = 2;
+        faceLoginStatus.textContent = `Camera active. Aligning face... scanning in ${secondsLeft} seconds...`;
         faceLoginStatus.className = 'face-login-status processing';
 
-        await waitForVideoReady(faceLoginVideo);
-        await new Promise((r) => setTimeout(r, 300));
-        if (faceLoginCaptureCancelled || !faceLoginStream) return;
+        faceLoginCountdownInterval = setInterval(() => {
+            secondsLeft--;
+            if (secondsLeft > 0) {
+                faceLoginStatus.textContent = `Camera active. Aligning face... scanning in ${secondsLeft} second${secondsLeft > 1 ? 's' : ''}...`;
+            } else {
+                clearInterval(faceLoginCountdownInterval);
+            }
+        }, 1000);
 
-        await triggerAutoFaceLogin(challenge, targetUsername);
+        faceLoginAutoTimeout = setTimeout(async () => {
+            clearInterval(faceLoginCountdownInterval);
+            await triggerAutoFaceLogin();
+        }, 2000);
+
     } catch (err) {
         console.error("Webcam access error:", err);
         faceLoginStatus.textContent = 'Failed to access camera.';
         faceLoginStatus.className = 'face-login-status error';
-        stopLoginCamera();
     }
 }
 
@@ -3312,82 +3247,52 @@ faceLoginCameraToggleBtn.addEventListener('click', async () => {
 });
 
 function stopLoginCamera() {
-    faceLoginCaptureCancelled = true;
+    if (faceLoginCountdownInterval) {
+        clearInterval(faceLoginCountdownInterval);
+        faceLoginCountdownInterval = null;
+    }
+    if (faceLoginAutoTimeout) {
+        clearTimeout(faceLoginAutoTimeout);
+        faceLoginAutoTimeout = null;
+    }
     if (faceLoginStream) {
         faceLoginStream.getTracks().forEach(track => track.stop());
         faceLoginStream = null;
     }
     faceLoginVideo.srcObject = null;
     faceLoginCameraContainer.style.display = 'none';
-    if (faceLivenessOverlay) {
-        faceLivenessOverlay.classList.add('hidden');
-        faceLivenessOverlay.textContent = '';
-    }
     faceLoginCaptureBtn.classList.add('hidden');
     faceLoginCameraToggleBtn.innerHTML = '<i class="fa-solid fa-camera"></i>';
     faceLoginCameraToggleBtn.parentElement.classList.remove('scanning');
 }
 
-async function triggerAutoFaceLogin(challenge, targetUsername) {
-    if (!targetUsername || !challenge || !challenge.challenge_id) {
+async function triggerAutoFaceLogin() {
+    const targetUsername = getTargetFaceUsername();
+    if (!targetUsername) {
         faceLoginStatus.textContent = 'Please type or say your username first.';
         faceLoginStatus.className = 'face-login-status error';
         stopLoginCamera();
         return;
     }
 
-    const totalFrames = challenge.frames || 10;
-    const intervalMs = challenge.interval_ms || 350;
-    const neutralCount = Math.max(2, Math.round(1000 / intervalMs));
-    const steps = challenge.steps || ['left'];
-    const capturedFrames = [];
-    let darkCount = 0;
+    faceLoginStatus.textContent = 'Analyzing face patterns... Please hold still...';
+    faceLoginStatus.className = 'face-login-status processing';
 
     try {
-        for (let i = 0; i < totalFrames; i++) {
-            if (faceLoginCaptureCancelled || !faceLoginStream) return;
-
-            const instruction = getLivenessInstructionForFrame(i, totalFrames, neutralCount, steps);
-            if (faceLivenessOverlay) {
-                faceLivenessOverlay.textContent = instruction;
-                faceLivenessOverlay.classList.remove('hidden');
-            }
-            faceLoginStatus.textContent = `${instruction} (${i + 1}/${totalFrames})`;
-            faceLoginStatus.className = 'face-login-status processing';
-
-            const frameBase64 = getBase64Image(faceLoginVideo, faceLoginCanvas);
-            if (getCanvasMeanBrightness(faceLoginCanvas) < MIN_CAPTURE_BRIGHTNESS) {
-                darkCount++;
-            }
-            capturedFrames.push(frameBase64);
-
-            if (i < totalFrames - 1) {
-                await new Promise((r) => setTimeout(r, intervalMs));
-            }
-        }
-
-        if (faceLoginCaptureCancelled) return;
-
-        if (darkCount > capturedFrames.length / 2) {
+        const liveFaceBase64 = getBase64Image(faceLoginVideo, faceLoginCanvas);
+        if (getCanvasMeanBrightness(faceLoginCanvas) < MIN_CAPTURE_BRIGHTNESS) {
             faceLoginStatus.textContent = DARK_FRAME_MESSAGE;
             faceLoginStatus.className = 'face-login-status error';
             stopLoginCamera();
             return;
         }
 
-        if (faceLivenessOverlay) {
-            faceLivenessOverlay.classList.add('hidden');
-        }
-        faceLoginStatus.textContent = 'Verifying face & head movement...';
-        faceLoginStatus.className = 'face-login-status processing';
-
         const response = await fetch('/api/face-login', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 username: targetUsername,
-                challenge_id: challenge.challenge_id,
-                frames: capturedFrames
+                face_image_base64: liveFaceBase64
             })
         });
 
@@ -3395,7 +3300,7 @@ async function triggerAutoFaceLogin(challenge, targetUsername) {
             let err = {};
             try { err = await response.json(); } catch (_) {}
             if (response.status === 401) {
-                faceLoginStatus.textContent = 'Face not verified. Please follow the on-screen head movement and try again.';
+                faceLoginStatus.textContent = 'Face not recognised. Try again or use another login method.';
             } else if (response.status === 423) {
                 faceLoginStatus.textContent = err.detail || 'Face login is temporarily locked.';
             } else if (response.status === 503) {

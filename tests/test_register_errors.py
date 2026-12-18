@@ -60,19 +60,10 @@ def test_register_unexpected_exception_returns_generic_500_without_sql_details(c
 
 def test_face_login_logs_unknown_username_and_no_face_enrolled(client, caplog):
     face_b64 = _make_dummy_image_b64()
-    frames = [face_b64] * 10
-    unk_ch = client.post("/api/face-challenge", json={"username": "missing_user"}).json()
-    alice_ch = client.post("/api/face-challenge", json={"username": "alice"}).json()
 
     with caplog.at_level(logging.WARNING):
-        unk = client.post(
-            "/api/face-login",
-            json={"username": "missing_user", "challenge_id": unk_ch["challenge_id"], "frames": frames},
-        )
-        no_face = client.post(
-            "/api/face-login",
-            json={"username": "alice", "challenge_id": alice_ch["challenge_id"], "frames": frames},
-        )
+        unk = client.post("/api/face-login", json={"username": "missing_user", "face_image_base64": face_b64})
+        no_face = client.post("/api/face-login", json={"username": "alice", "face_image_base64": face_b64})
 
     assert unk.status_code == 401
     assert no_face.status_code == 401
