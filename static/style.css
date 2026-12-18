@@ -2811,6 +2811,29 @@ body {
     /* Mirror camera feed for natural viewing */
 }
 
+.face-liveness-overlay {
+    position: absolute;
+    left: 10px;
+    right: 10px;
+    bottom: 10px;
+    z-index: 10;
+    background: rgba(15, 23, 42, 0.88);
+    color: #ffffff;
+    border: 1px solid rgba(96, 165, 250, 0.75);
+    border-radius: 10px;
+    padding: 8px 10px;
+    font-size: 0.98rem;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    text-align: center;
+    pointer-events: none;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+}
+
+.face-liveness-overlay.hidden {
+    display: none;
+}
+
 /* Moving Face Scanner Bar animation */
 .face-scanner-line {
     position: absolute;

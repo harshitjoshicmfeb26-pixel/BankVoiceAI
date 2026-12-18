@@ -49,6 +49,15 @@ def test_face_match_threshold_loader_defaults_and_validates(monkeypatch, caplog)
         assert any("FACE_MATCH_THRESHOLD" in rec.message for rec in caplog.records)
 
 
+def _login_frames_with_challenge(client, monkeypatch, username: str, frames: list[str]):
+    monkeypatch.setattr(auth_router.secrets, "choice", lambda _seq: ("left",))
+    ch = client.post("/api/face-challenge", json={"username": username}).json()
+    return client.post(
+        "/api/face-login",
+        json={"username": username, "challenge_id": ch["challenge_id"], "frames": frames},
+    )
+
+
 def test_face_login_uses_configured_threshold(client, monkeypatch):
     enrolled_vec = _unit_vec({0: 1.0})
     # cosine similarity against [1, 0, ...] is 0.6
@@ -66,21 +75,24 @@ def test_face_login_uses_configured_threshold(client, monkeypatch):
         session.commit()
 
     class _StubEmbedAnalyzer:
-        def embed(self, _img, return_box_width=False):
-            if return_box_width:
-                return list(live_vec), 184
-            return list(live_vec)
+        def __init__(self):
+            self.idx = 0
+
+        def analyze_frame(self, _img):
+            yaw = 0.01 if self.idx < 3 else 0.28 * auth_router.YAW_SIGN
+            self.idx = (self.idx + 1) % 10
+            return {"embedding": list(live_vec), "face_box_w": 184, "face_count": 1, "yaw": yaw}
 
     monkeypatch.setattr(auth_router, "get_face_analyzer", lambda: _StubEmbedAnalyzer())
 
-    # Below similarity (0.35 < 0.60) -> passes
+    # Below threshold (0.35 <= 0.60) -> passes
     monkeypatch.setattr(utils, "FACE_MATCH_THRESHOLD", 0.35)
-    ok_resp = client.post("/api/face-login", json={"username": "alice", "face_image_base64": bright_img})
+    ok_resp = _login_frames_with_challenge(client, monkeypatch, "alice", [bright_img] * 10)
     assert ok_resp.status_code == 200
 
     # Above similarity (0.75 > 0.60) -> fails 401
     monkeypatch.setattr(utils, "FACE_MATCH_THRESHOLD", 0.75)
-    fail_resp = client.post("/api/face-login", json={"username": "alice", "face_image_base64": bright_img})
+    fail_resp = _login_frames_with_challenge(client, monkeypatch, "alice", [bright_img] * 10)
     assert fail_resp.status_code == 401
 
 
@@ -106,8 +118,8 @@ def test_dark_frame_rejected_without_lockout_or_model_run(client, monkeypatch):
 
     monkeypatch.setattr(auth_router, "get_face_analyzer", _forbid_analyzer)
 
-    # 1. Face login dark image
-    login_resp = client.post("/api/face-login", json={"username": "alice", "face_image_base64": dark_img})
+    # 1. Face login dark frames (> half dark)
+    login_resp = _login_frames_with_challenge(client, monkeypatch, "alice", [dark_img] * 6 + [bright_img] * 4)
     assert login_resp.status_code == 400
     assert login_resp.json()["detail"] == "Image too dark. Please add light and try again."
     assert analyzer_calls["count"] == 0
@@ -154,13 +166,16 @@ def test_dark_frame_rejected_without_lockout_or_model_run(client, monkeypatch):
 
     # 4. Normal bright image runs analyzer normally
     class _PassAnalyzer:
-        def embed(self, _img, return_box_width=False):
-            if return_box_width:
-                return list(enrolled_vec), 160
-            return list(enrolled_vec)
+        def __init__(self):
+            self.idx = 0
+
+        def analyze_frame(self, _img):
+            yaw = 0.01 if self.idx < 3 else 0.28 * auth_router.YAW_SIGN
+            self.idx = (self.idx + 1) % 10
+            return {"embedding": list(enrolled_vec), "face_box_w": 160, "face_count": 1, "yaw": yaw}
 
     monkeypatch.setattr(auth_router, "get_face_analyzer", lambda: _PassAnalyzer())
-    ok_resp = client.post("/api/face-login", json={"username": "alice", "face_image_base64": bright_img})
+    ok_resp = _login_frames_with_challenge(client, monkeypatch, "alice", [bright_img] * 10)
     assert ok_resp.status_code == 200
 
 
@@ -178,23 +193,27 @@ def test_face_match_log_includes_size_brightness_and_box_width(client, monkeypat
         session.commit()
 
     class _DetailedStubAnalyzer:
-        def embed(self, _img, return_box_width=False):
-            if return_box_width:
-                return list(enrolled_vec), 172
-            return list(enrolled_vec)
+        def __init__(self):
+            self.idx = 0
+
+        def analyze_frame(self, _img):
+            yaw = 0.01 if self.idx < 3 else 0.28 * auth_router.YAW_SIGN
+            self.idx = (self.idx + 1) % 10
+            return {"embedding": list(enrolled_vec), "face_box_w": 172, "face_count": 1, "yaw": yaw}
 
     monkeypatch.setattr(auth_router, "get_face_analyzer", lambda: _DetailedStubAnalyzer())
     caplog.clear()
     with caplog.at_level(logging.INFO, logger="bankvoiceai.face"):
-        resp = client.post("/api/face-login", json={"username": "alice", "face_image_base64": bright_img})
+        resp = _login_frames_with_challenge(client, monkeypatch, "alice", [bright_img] * 10)
     assert resp.status_code == 200
 
-    match_logs = [rec.message for rec in caplog.records if "1:1 face match" in rec.message]
+    match_logs = [rec.message for rec in caplog.records if "1:1 face liveness" in rec.message]
     assert len(match_logs) == 1
     line = match_logs[0]
     assert "size=128x96" in line
     assert "brightness=150.0" in line
     assert "face_box_w=172" in line
+    assert "outcome=pass" in line
 
 
 def test_face_analysis_embed_optionally_returns_box_width():

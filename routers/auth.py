@@ -4,8 +4,9 @@ import re
 import math
 import base64
 import hashlib
-import inspect
 import logging
+import secrets
+import time
 import datetime
 from typing import Optional
 from PIL import Image, ImageStat
@@ -44,6 +45,7 @@ from schemas import (
     VoiceLoginRequest,
     ResetPasswordRequest,
     ResetVoiceRequest,
+    FaceChallengeRequest,
     FaceLoginRequest,
     ResetFaceRequest
 )
@@ -371,7 +373,21 @@ async def reset_voice_endpoint(
 
 face_analyzer = None
 _face_logger = logging.getLogger("bankvoiceai.face")
+
+# Face capture & liveness policy constants
 MIN_IMAGE_BRIGHTNESS = 40.0
+FACE_CHALLENGE_TTL_SECONDS = 60
+FACE_CHALLENGE_FRAMES = 10
+FACE_CHALLENGE_INTERVAL_MS = 350
+FACE_CHALLENGE_SEQUENCES = (("left",), ("right",), ("left", "right"), ("right", "left"))
+LIVENESS_MIN_FACE_FRAMES = 6
+LIVENESS_NEUTRAL_YAW = 0.10
+LIVENESS_TURN_YAW = 0.20
+LIVENESS_SAME_FACE_MIN = 0.30
+# +1: captured webcam frames are un-mirrored; turning to the user's LEFT shifts nose toward +x (positive yaw).
+YAW_SIGN = 1
+
+face_challenges: dict[str, dict] = {}
 
 
 def get_face_analyzer():
@@ -405,18 +421,6 @@ def _ensure_image_brightness(img: Image.Image) -> float:
             detail="Image too dark. Please add light and try again.",
         )
     return brightness
-
-
-def _embed_live_image(analyzer, live_img: Image.Image) -> tuple[list[float], Optional[int]]:
-    try:
-        sig = inspect.signature(analyzer.embed)
-        supports_box_width = "return_box_width" in sig.parameters
-    except (TypeError, ValueError):
-        supports_box_width = False
-
-    if supports_box_width:
-        return analyzer.embed(live_img, return_box_width=True)
-    return analyzer.embed(live_img), None
 
 
 async def _compute_face_embedding_for_enrollment(face_image_base64: str) -> tuple[list[float], str]:
@@ -460,17 +464,113 @@ def _handle_face_verification_failure(session: Session, username_clean: str) -> 
     raise HTTPException(status_code=401, detail="Face verification failed.")
 
 
+def _purge_expired_challenges(now: float) -> None:
+    expired_ids = [
+        cid for cid, entry in face_challenges.items()
+        if (now - entry["created_at"]) >= FACE_CHALLENGE_TTL_SECONDS
+    ]
+    for cid in expired_ids:
+        del face_challenges[cid]
+
+
+def _classify_yaw(yaw: float) -> str:
+    if abs(yaw) <= LIVENESS_NEUTRAL_YAW:
+        return "neutral"
+    signed = YAW_SIGN * yaw
+    if signed >= LIVENESS_TURN_YAW:
+        return "left"
+    if signed <= -LIVENESS_TURN_YAW:
+        return "right"
+    return "mid"
+
+
+def _evaluate_liveness_and_identity(
+    analyzed_frames: list[dict],
+    frame_labels: list[str],
+    challenge_steps: list[str],
+    stored_embedding: list[float],
+    threshold: float,
+) -> tuple[bool, str, Optional[float], Optional[float], Optional[int]]:
+    if len(analyzed_frames) < LIVENESS_MIN_FACE_FRAMES:
+        return False, "too_few_faces", None, None, None
+
+    face_labels = [lbl for lbl in frame_labels if lbl != "no_face"]
+    required_seq = ["neutral"] + list(challenge_steps)
+    seq_pos = 0
+    for lbl in face_labels:
+        if lbl == required_seq[seq_pos]:
+            seq_pos += 1
+            if seq_pos == len(required_seq):
+                break
+    seq_ok = seq_pos == len(required_seq)
+
+    neutral_frames = [
+        frame for frame, lbl in zip(analyzed_frames, face_labels)
+        if lbl == "neutral"
+    ]
+    if not neutral_frames:
+        return False, "liveness_failed", None, None, None
+
+    best_neutral = max(
+        neutral_frames,
+        key=lambda f: cosine_similarity_from_embeddings(stored_embedding, f["embedding"]),
+    )
+    best_neutral_sim = cosine_similarity_from_embeddings(stored_embedding, best_neutral["embedding"])
+    best_box_w = best_neutral.get("face_box_w")
+
+    min_consistency_sim = min(
+        cosine_similarity_from_embeddings(best_neutral["embedding"], f["embedding"])
+        for f in analyzed_frames
+    )
+    consistency_ok = min_consistency_sim >= LIVENESS_SAME_FACE_MIN
+    identity_ok = best_neutral_sim >= threshold
+
+    if not seq_ok:
+        return False, "liveness_failed", best_neutral_sim, min_consistency_sim, best_box_w
+    if not consistency_ok:
+        return False, "consistency_failed", best_neutral_sim, min_consistency_sim, best_box_w
+    if not identity_ok:
+        return False, "identity_mismatch", best_neutral_sim, min_consistency_sim, best_box_w
+    return True, "pass", best_neutral_sim, min_consistency_sim, best_box_w
+
+
+@router.post("/api/face-challenge")
+async def face_challenge_endpoint(request: FaceChallengeRequest):
+    now = time.monotonic()
+    _purge_expired_challenges(now)
+    username_clean = request.username.lower().strip()
+    for existing_id in [cid for cid, entry in face_challenges.items() if entry["username"] == username_clean]:
+        del face_challenges[existing_id]
+
+    steps = list(secrets.choice(FACE_CHALLENGE_SEQUENCES))
+    challenge_id = secrets.token_urlsafe(16)
+    face_challenges[challenge_id] = {
+        "username": username_clean,
+        "steps": steps,
+        "created_at": now,
+        "used": False,
+    }
+    return {
+        "challenge_id": challenge_id,
+        "steps": steps,
+        "expires_in": FACE_CHALLENGE_TTL_SECONDS,
+        "frames": FACE_CHALLENGE_FRAMES,
+        "interval_ms": FACE_CHALLENGE_INTERVAL_MS,
+    }
+
+
 @router.post("/api/face-login")
 async def face_login_endpoint(request: FaceLoginRequest, session: Session = Depends(get_db_session)):
-    try:
-        live_img = _decode_base64_image(request.face_image_base64)
-    except Exception:
-        raise HTTPException(status_code=400, detail="Invalid image.")
-
-    live_brightness = _ensure_image_brightness(live_img)
+    now = time.monotonic()
+    _purge_expired_challenges(now)
 
     username_clean = request.username.lower().strip()
     if not username_clean:
+        raise HTTPException(status_code=401, detail="Face verification failed.")
+
+    challenge = face_challenges.get(request.challenge_id)
+    if challenge is None or challenge["used"] or challenge["username"] != username_clean:
+        _face_logger.warning("Face login failed: invalid or replayed challenge for '%s'", username_clean)
         raise HTTPException(status_code=401, detail="Face verification failed.")
 
     user = session.exec(select(UserTable).where(UserTable.username == username_clean)).first()
@@ -486,37 +586,73 @@ async def face_login_endpoint(request: FaceLoginRequest, session: Session = Depe
         _face_logger.warning("no current face embedding for '%s' (needs re-enrolment)", username_clean)
         raise HTTPException(status_code=401, detail="Face verification failed.")
 
+    # Mark challenge used before decoding/analyzing frames so it can never be replayed
+    challenge["used"] = True
+    challenge_steps = list(challenge["steps"])
+
+    try:
+        decoded_frames = [_decode_base64_image(raw_frame) for raw_frame in request.frames]
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid image.")
+
+    brightnesses = [_compute_image_brightness(img) for img in decoded_frames]
+    dark_count = sum(1 for b in brightnesses if b < MIN_IMAGE_BRIGHTNESS)
+    if dark_count > len(decoded_frames) / 2:
+        raise HTTPException(status_code=400, detail="Image too dark. Please add light and try again.")
+
     try:
         analyzer = await run_in_threadpool(get_face_analyzer)
     except Exception:
         _face_logger.exception("Error loading local SFaceAnalysis model")
         raise HTTPException(status_code=503, detail="Face login is temporarily unavailable.")
 
-    threshold = utils.FACE_MATCH_THRESHOLD
+    analyzed_frames: list[dict] = []
+    yaw_strs: list[str] = []
+    frame_labels: list[str] = []
     try:
-        live_embedding, face_box_width = await run_in_threadpool(_embed_live_image, analyzer, live_img)
-        similarity = cosine_similarity_from_embeddings(user.face_embedding, live_embedding)
-        is_same = similarity > threshold
-        _face_logger.info(
-            "1:1 face match for '%s': similarity=%.4f threshold=%.4g version=%s match=%s size=%dx%d brightness=%.1f face_box_w=%s",
-            username_clean,
-            similarity,
-            threshold,
-            SFACE_MODEL_VERSION,
-            is_same,
-            live_img.width,
-            live_img.height,
-            live_brightness,
-            face_box_width if face_box_width is not None else "n/a",
-        )
-    except NoFaceDetectedError:
-        _face_logger.info("No face detected in live image for user '%s'", username_clean)
-        _handle_face_verification_failure(session, username_clean)
+        for img in decoded_frames:
+            try:
+                frame_info = await run_in_threadpool(analyzer.analyze_frame, img)
+                analyzed_frames.append(frame_info)
+                yaw_val = float(frame_info["yaw"])
+                yaw_strs.append(f"{yaw_val:.2f}")
+                frame_labels.append(_classify_yaw(yaw_val))
+            except NoFaceDetectedError:
+                yaw_strs.append("none")
+                frame_labels.append("no_face")
     except Exception:
-        _face_logger.exception("Local face match error for user '%s'", username_clean)
+        _face_logger.exception("Local face liveness error for user '%s'", username_clean)
         raise HTTPException(status_code=503, detail="Face login is temporarily unavailable.")
 
-    if is_same:
+    threshold = utils.FACE_MATCH_THRESHOLD
+    passed, outcome_reason, best_neutral_sim, min_consistency_sim, best_box_w = _evaluate_liveness_and_identity(
+        analyzed_frames=analyzed_frames,
+        frame_labels=frame_labels,
+        challenge_steps=challenge_steps,
+        stored_embedding=user.face_embedding,
+        threshold=threshold,
+    )
+
+    sample_img = decoded_frames[0]
+    avg_brightness = sum(brightnesses) / len(brightnesses)
+    _face_logger.info(
+        "1:1 face liveness for '%s': steps=%s yaws=[%s] labels=[%s] "
+        "best_neutral_sim=%s threshold=%.4g min_consistency_sim=%s face_box_w=%s size=%dx%d brightness=%.1f outcome=%s",
+        username_clean,
+        challenge_steps,
+        ",".join(yaw_strs),
+        ",".join(frame_labels),
+        f"{best_neutral_sim:.4f}" if best_neutral_sim is not None else "n/a",
+        threshold,
+        f"{min_consistency_sim:.4f}" if min_consistency_sim is not None else "n/a",
+        best_box_w if best_box_w is not None else "n/a",
+        sample_img.width,
+        sample_img.height,
+        avg_brightness,
+        outcome_reason,
+    )
+
+    if passed:
         reset_face_failures(session, username_clean)
         chat_histories[username_clean] = []
         token = create_access_token(username_clean)

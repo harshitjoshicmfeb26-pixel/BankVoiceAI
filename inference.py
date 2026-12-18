@@ -273,14 +273,8 @@ class SFaceAnalysis:
             return image_source.copy()
         raise ValueError("Input must be filepath, PIL Image, or Numpy Array")
 
-    def embed(
-        self,
-        image_source,
-        expand_ratio: float = 0.01,
-        return_box_width: bool = False,
-    ) -> list[float] | tuple[list[float], int]:
-        """Detect the largest face with YuNet, align, extract SFace features, and L2-normalize to 128 floats."""
-        _ = expand_ratio  # Kept for signature compatibility with FaceAnalysis.embed
+    def analyze_frame(self, image_source) -> dict:
+        """Detect largest face, return normalized 128-d embedding, box width, face count, and landmark yaw."""
         bgr = self._to_bgr(image_source)
         img_h, img_w = bgr.shape[:2]
 
@@ -289,8 +283,15 @@ class SFaceAnalysis:
             _, faces = self.detector.detect(bgr)
             if faces is None or len(faces) == 0:
                 raise NoFaceDetectedError("No face detected in image.")
+            face_count = int(len(faces))
             best_face = max(faces, key=lambda f: float(f[2]) * float(f[3]))
             box_width = max(1, int(round(float(best_face[2]))))
+            # OpenCV FaceDetectorYN landmarks: 4-5=right eye, 6-7=left eye, 8-9=nose tip
+            eye1_x = float(best_face[4])
+            eye2_x = float(best_face[6])
+            nose_x = float(best_face[8])
+            eye_dist = abs(eye2_x - eye1_x)
+            yaw = ((nose_x - (eye1_x + eye2_x) / 2.0) / eye_dist) if eye_dist >= 1e-6 else 0.0
             aligned = self.recognizer.alignCrop(bgr, best_face)
             feat = self.recognizer.feature(aligned)
 
@@ -299,7 +300,22 @@ class SFaceAnalysis:
         if norm <= 0.0:
             raise RuntimeError("SFace produced a zero-norm embedding vector.")
         vec = vec / norm
-        result = [float(x) for x in vec.tolist()]
+        return {
+            "embedding": [float(x) for x in vec.tolist()],
+            "face_box_w": box_width,
+            "face_count": face_count,
+            "yaw": float(yaw),
+        }
+
+    def embed(
+        self,
+        image_source,
+        expand_ratio: float = 0.01,
+        return_box_width: bool = False,
+    ) -> list[float] | tuple[list[float], int]:
+        """Detect the largest face with YuNet, align, extract SFace features, and L2-normalize to 128 floats."""
+        _ = expand_ratio  # Kept for signature compatibility with FaceAnalysis.embed
+        analysis = self.analyze_frame(image_source)
         if return_box_width:
-            return result, box_width
-        return result
+            return analysis["embedding"], analysis["face_box_w"]
+        return analysis["embedding"]

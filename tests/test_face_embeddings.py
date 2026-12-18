@@ -92,6 +92,15 @@ def test_register_and_reset_face_store_128_embedding_and_clear_photo(client, mon
         assert alice.face_locked_until is None
 
 
+def _challenge_and_login(client, monkeypatch, username: str, frames: list[str]):
+    monkeypatch.setattr(auth_router.secrets, "choice", lambda _seq: ("left",))
+    ch = client.post("/api/face-challenge", json={"username": username}).json()
+    return client.post(
+        "/api/face-login",
+        json={"username": username, "challenge_id": ch["challenge_id"], "frames": frames},
+    )
+
+
 def test_face_login_calls_embed_once_and_does_not_call_compare(client, monkeypatch):
     face_b64 = _make_colored_image_b64()
     with Session(engine) as session:
@@ -102,29 +111,34 @@ def test_face_login_calls_embed_once_and_does_not_call_compare(client, monkeypat
         session.add(alice)
         session.commit()
 
-    calls = {"embed": 0}
+    calls = {"analyze": 0}
     mode = {"vec": _unit_vec(7, 1.0)}
 
     class SingleEmbedAnalyzer:
-        def embed(self, image_source, expand_ratio=0.01):
-            calls["embed"] += 1
-            return list(mode["vec"])
+        def __init__(self):
+            self.idx = 0
+
+        def analyze_frame(self, _img):
+            calls["analyze"] += 1
+            yaw = 0.01 if self.idx < 3 else 0.28 * auth_router.YAW_SIGN
+            self.idx = (self.idx + 1) % 10
+            return {"embedding": list(mode["vec"]), "face_box_w": 150, "face_count": 1, "yaw": yaw}
 
         def compare(self, *args, **kwargs):
             raise AssertionError("compare() must never be called by /api/face-login")
 
     monkeypatch.setattr(auth_router, "get_face_analyzer", lambda: SingleEmbedAnalyzer())
 
-    ok_resp = client.post("/api/face-login", json={"username": "alice", "face_image_base64": face_b64})
+    ok_resp = _challenge_and_login(client, monkeypatch, "alice", [face_b64] * 10)
     assert ok_resp.status_code == 200
-    assert calls["embed"] == 1
+    assert calls["analyze"] == 10
     assert ok_resp.json()["token"]
 
     mode["vec"] = _unit_vec(8, 1.0)
-    bad_resp = client.post("/api/face-login", json={"username": "alice", "face_image_base64": face_b64})
+    bad_resp = _challenge_and_login(client, monkeypatch, "alice", [face_b64] * 10)
     assert bad_resp.status_code == 401
     assert bad_resp.json() == {"detail": "Face verification failed."}
-    assert calls["embed"] == 2
+    assert calls["analyze"] == 20
 
 
 def test_missing_or_mismatched_version_returns_401_without_incrementing_failures(client, monkeypatch, caplog):
@@ -137,7 +151,7 @@ def test_missing_or_mismatched_version_returns_401_without_incrementing_failures
 
     # 1. No embedding stored
     with caplog.at_level(logging.WARNING):
-        r1 = client.post("/api/face-login", json={"username": "alice", "face_image_base64": face_b64})
+        r1 = _challenge_and_login(client, monkeypatch, "alice", [face_b64] * 10)
     assert r1.status_code == 401
     assert r1.json() == {"detail": "Face verification failed."}
 
@@ -150,7 +164,7 @@ def test_missing_or_mismatched_version_returns_401_without_incrementing_failures
         session.commit()
 
     with caplog.at_level(logging.WARNING):
-        r2 = client.post("/api/face-login", json={"username": "alice", "face_image_base64": face_b64})
+        r2 = _challenge_and_login(client, monkeypatch, "alice", [face_b64] * 10)
     assert r2.status_code == 401
     assert r2.json() == {"detail": "Face verification failed."}
 
@@ -167,8 +181,16 @@ def test_no_endpoint_exposes_face_fields(client, monkeypatch):
     face_b64 = _make_colored_image_b64()
 
     class StubEmbedder:
+        def __init__(self):
+            self.idx = 0
+
         def embed(self, image_source, expand_ratio=0.01):
             return _unit_vec(2, 1.0)
+
+        def analyze_frame(self, _img):
+            yaw = 0.01 if self.idx < 3 else 0.28 * auth_router.YAW_SIGN
+            self.idx = (self.idx + 1) % 10
+            return {"embedding": _unit_vec(2, 1.0), "face_box_w": 150, "face_count": 1, "yaw": yaw}
 
     monkeypatch.setattr(auth_router, "get_face_analyzer", lambda: StubEmbedder())
 
@@ -187,7 +209,7 @@ def test_no_endpoint_exposes_face_fields(client, monkeypatch):
     )
     login = client.post("/api/login", json={"username": "leakcheckuser", "password": "password123"})
     token = login.json()["token"]
-    face_login = client.post("/api/face-login", json={"username": "leakcheckuser", "face_image_base64": face_b64})
+    face_login = _challenge_and_login(client, monkeypatch, "leakcheckuser", [face_b64] * 10)
     state = client.get(
         "/api/state",
         params={"username": "leakcheckuser"},
