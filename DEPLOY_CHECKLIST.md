@@ -1,0 +1,222 @@
+# Final AWS Deployment Checklist (Production Runbook)
+
+Runbook for the single future AWS EC2 deployment after all planned phases are merged into `main`.
+
+> **Security Rule (Public Repository):** This checklist contains **steps and setting NAMES only** — never real values, passwords, API keys, JWT/gate tokens, IP addresses, server hostnames, SSH key paths, or `.env` contents.
+
+---
+
+## 1. Before You Start
+
+1. **Record the currently deployed commit on the server** (the previous deployed commit is not stored anywhere in git):
+   ```bash
+   cd ~/BankVoiceAI
+   git log -1 --oneline
+   ```
+   Save that commit hash in your deployment notes before pulling `main`.
+
+2. **Do NOT delete, drop, or reset the server database** (`postgres_data` Docker volume or the `banking` database).
+   - It still stores users' legacy raw `face_image` photos, which the Phase 4 backfill needs to convert to `vector(128)` embeddings without losing existing enrollments, balances, or transaction history.
+
+3. **Verify backup scripts are executable and take a pre-deploy database backup:**
+   ```bash
+   chmod +x deploy/backup/backup_db.sh deploy/backup/restore_check.sh
+   ./deploy/backup/backup_db.sh
+   ```
+   This writes a timestamped custom-format dump to `~/nidhivani_backups/banking_YYYY-MM-DD_HHMM.dump`.
+
+4. **Verify the pre-deploy backup using the isolated scratch check:**
+   ```bash
+   ./deploy/backup/restore_check.sh ~/nidhivani_backups/banking_YYYY-MM-DD_HHMM.dump
+   ```
+   Confirm row counts print cleanly and `Restore verification passed cleanly.` appears before making any code or container changes.
+
+5. **Confirm `.env.aws` on the EC2 host exists (never commit it to git)** and already defines the baseline deployment settings (names only; see `.env.aws.template` and `docker-compose.yml`):
+   - `POSTGRES_USER` (code/compose default `postgres`)
+   - `POSTGRES_PASSWORD` (required)
+   - `POSTGRES_DB` (code/compose default `banking`)
+   - `DATABASE_URL` (compose database host `db:5432`)
+   - `GEMINI_API_KEY`
+   - `GROQ_API_KEY`
+   - `JWT_SECRET` (or fallback `SECRET_KEY`; app refuses to start if missing or repository placeholder)
+   - `REQUIRE_DENSE_RAG` (code default `false`; `docker-compose.yml` sets `"true"`)
+   - `HF_HOME` (`Dockerfile` and `docker-compose.yml` set `/app/.cache/huggingface`)
+
+---
+
+## 2. Phase-by-Phase Deployment Notes (Derived from `main` History)
+
+### Phase 0 (`67695fb..8361ca4`, tag `v1-known-issues`) — Baseline Test Suite & Backup Tooling
+- **Environment variables:** None added for production runtime (`TEST_DATABASE_URL` in `tests/conftest.py` and `requirements-dev.txt` are test-only).
+- **Automatic `init_db()` schema migrations:** None.
+- **`deploy/` changes:** Added `deploy/backup/backup_db.sh`, `deploy/backup/restore_check.sh`, and `deploy/backup/README.md`.
+  - No Docker/Nginx reload required; optionally enable the daily `02:30` backup cron job described in `deploy/backup/README.md`.
+- **Models / one-off scripts:** None (`requirements.txt` unchanged).
+
+### Phase 1 (`8361ca4..83ae936`) — PIN Privacy, MPIN Lockout, Atomic Transfers, XSS/CSP
+- **Environment variables:** None added.
+- **Automatic `init_db()` schema migrations (on `"user"` table):**
+  - `failed_mpin_attempts INTEGER DEFAULT 0 NOT NULL`
+  - `mpin_locked_until VARCHAR(40) DEFAULT NULL`
+- **Application security behaviour:**
+  - `main.py` attaches a `Content-Security-Policy` header on every HTTP response (`default-src 'self'`, strict `script-src`, `style-src`, `font-src`, `img-src`, `media-src`, `connect-src 'self'`).
+  - Money transfers execute inside a single `SELECT ... FOR UPDATE` transaction with consistent username lock ordering (`transfers.py`).
+  - MPINs entered during pending transfers are redacted as `[MPIN entered]` in chat history, and MPIN lockout applies across transfer form, voice/chat, and settings reset endpoints.
+- **`deploy/` changes:** None.
+- **Models / one-off scripts:** None.
+
+### Phase 2 (`83ae936..c92f191`) — Password Reset Hardening
+- **Environment variables:** None added.
+- **Automatic `init_db()` schema migrations (on `"user"` table):**
+  - `failed_answer_attempts INTEGER DEFAULT 0 NOT NULL`
+  - `answer_locked_until VARCHAR(40) DEFAULT NULL`
+- **Application behaviour:** `GET /api/forgot-password/get-question` no longer reveals unknown usernames; `POST /api/forgot-password/reset` shares security-answer lockout with settings endpoints and requires a minimum 8-character password.
+- **`deploy/` changes:** None.
+- **Models / one-off scripts:** None.
+
+### Phase 3 (`c92f191..50162dd`, tag `v4-before-face-hardening`) — Agent Robustness & Prompt-Injection Safeguards
+- **Environment variables:** None added (20s Gemini client timeout, LangGraph `recursion_limit=12`, `<tool_data>` isolation, code-generated transfer confirmation prompts, and registration display-name character validation are built into code).
+- **Automatic `init_db()` schema migrations:** None.
+- **`deploy/` changes:** None.
+- **Models / one-off scripts:** None.
+
+### Phase 4 (`50162dd..fb4401f`, tag `v5-face-login-hardened`) — 1:1 Face Login, Vector Embeddings, YuNet+SFace & Passive Anti-Spoofing
+- **New / updated environment variable NAMES and code defaults (add to `.env.aws` only if overriding defaults):**
+  - `LOG_LEVEL` — code default `"INFO"` (`main.py`; enables `bankvoiceai.*` diagnostic logging such as `1:1 face login`)
+  - `FACE_MATCH_THRESHOLD` — code default `0.36` (must be finite float strictly between `0` and `1`; `utils.py`)
+  - `PASSIVE_LIVENESS_ENFORCE` — code default `true` (`utils.py`; accepts `1`/`true`/`yes`/`on` vs `false`)
+  - `PASSIVE_LIVENESS_MIN_SCORE` — code default `0.5` (must be finite float strictly between `0` and `1`; `utils.py`)
+- **Automatic `init_db()` schema migrations (on `"user"` table):**
+  - `failed_face_attempts INTEGER DEFAULT 0 NOT NULL`
+  - `face_locked_until VARCHAR(40) DEFAULT NULL`
+  - `face_model_version VARCHAR(64) DEFAULT NULL`
+  - `face_embedding vector(128) DEFAULT NULL` (if an existing `face_embedding` column has a dimension other than `vector(128)`, `init_db()` resets `face_embedding`, `face_model_version`, `failed_face_attempts`, and `face_locked_until` and alters the column to `vector(128)`)
+  - Existing `face_image` column is preserved for the Phase 4 data backfill below.
+- **`deploy/` changes:** None (`deploy/nginx/nidhivani.conf` was not modified in Phases 0–4; `client_max_body_size 15M` already accommodates 3-frame `640x480` JPEG base64 face-login payloads).
+  - If you modify `/etc/nginx/sites-available/nidhivani`, validate and reload Nginx with:
+    ```bash
+    sudo nginx -t && sudo systemctl reload nginx
+    ```
+- **Dependencies:** `requirements.txt` unchanged.
+- **New models & download step (`scripts/download_models.py`):**
+  Pull the release code, then run `scripts/download_models.py` inside the container with `./local_models` and `hf_cache` mounted so all models are cached and verified before starting traffic:
+  ```bash
+  git pull origin main
+  docker compose --env-file .env.aws build
+  docker compose --env-file .env.aws run --rm --no-deps app python scripts/download_models.py
+  ```
+  What `scripts/download_models.py` downloads and verifies:
+  - **Multilingual MiniLM** (`paraphrase-multilingual-MiniLM-L12-v2`) → `./local_models/multilingual_minilm` (`/app/local_models`)
+  - **YuNet & SFace** (`opencv/face_detection_yunet` `face_detection_yunet_2023mar.onnx` and `opencv/face_recognition_sface` `face_recognition_sface_2021dec.onnx`, plus legacy HF files) → `HF_HOME` (`/app/.cache/huggingface`, persistent `hf_cache` volume)
+  - **Silent-Face-Anti-Spoofing** (`2.7_80x80_MiniFASNetV2.pth` and `4_0_0_80x80_MiniFASNetV1SE.pth` from `minivision-ai/Silent-Face-Anti-Spoofing`, SHA-256 verified) → `./local_models/antispoof` (`/app/local_models`)
+- **Start / upgrade containers (runs `init_db()` migrations automatically):**
+  ```bash
+  docker compose --env-file .env.aws up -d --build
+  ```
+- **One-off scripts to run:** `scripts/backfill_face_embeddings.py` (follow Section 3 below in exact order).
+
+---
+
+## 3. Phase 4 Data Steps (Run in Exact Order)
+
+Execute these steps immediately after the updated `app` container is healthy (`docker compose --env-file .env.aws ps`):
+
+1. **Run the backfill script in dry-run mode inside the app container (writes nothing):**
+   ```bash
+   docker compose --env-file .env.aws exec app python scripts/backfill_face_embeddings.py
+   ```
+
+2. **Check the dry-run summary:**
+   - Review `Summary: converted=..., no_face=..., invalid_image=...` and any lines showing which users would be converted vs cleared.
+
+3. **Run the backfill script with `--apply`:**
+   ```bash
+   docker compose --env-file .env.aws exec app python scripts/backfill_face_embeddings.py --apply
+   ```
+
+4. **List the users who must re-enrol:**
+   - Record every username printed under `Users needing re-enrolment:` (whose legacy `face_image` had no detectable face or could not be decoded). Their `face_image` has been cleared to `NULL`, and they must sign in with password/voice and re-enrol via **Settings → Reset Face Scan**.
+
+5. **Take a NEW post-backfill backup and verify it:**
+   ```bash
+   ./deploy/backup/backup_db.sh
+   ./deploy/backup/restore_check.sh ~/nidhivani_backups/<NEW_POST_BACKFILL_DUMP>.dump
+   ```
+
+6. **Securely delete OLD backups that still contain raw face photos:**
+   - Remove every pre-backfill `banking_*.dump` file created before step 3 so raw `face_image` photos do not persist on disk:
+     ```bash
+     ls -lh ~/nidhivani_backups/
+     shred -u ~/nidhivani_backups/<OLD_PRE_BACKFILL_DUMP>.dump   # fallback if shred unavailable: rm -f
+     ```
+   - Confirm only post-backfill backups remain in `~/nidhivani_backups/`.
+
+---
+
+## 4. After Deploying — Smoke Tests & Logs
+
+### Smoke Tests (Run Against Live HTTPS Endpoint)
+
+First confirm container and local app health on the EC2 host:
+```bash
+docker compose --env-file .env.aws ps
+curl -I http://localhost:8001/
+```
+
+Then verify in a browser at your configured `https://<your-domain>` endpoint (with Nginx auth gate):
+
+1. **Password login:**
+   - Log in with a valid username + password.
+   - Verify dashboard loads balances, transactions, and fixed deposits with no browser console errors or CSP violations.
+2. **Face login (real live face):**
+   - Log out (confirm `Continue as <name>` appears or enter username), click Face Login, and look directly at the camera (face width `>= 80` px, adequate lighting).
+   - Confirm `POST /api/face-login` returns `200 OK`, signs in cleanly, and logs `enforce=on`, `liveness_score >= 0.5`, and `best_similarity >= 0.36`.
+3. **Face login rejected for a phone photo (anti-spoof check):**
+   - Present a photo/video of the enrolled user on a phone screen at normal framing (`face_box_w >= 80`).
+   - Confirm login is rejected (`401`, `"Face not verified. Please look directly at the camera."`) and the server log shows `liveness_score < 0.5` without incrementing `failed_face_attempts`.
+4. **Small transfer with MPIN:**
+   - Initiate a small transfer (via transfer form or voice/chat), confirm with the 4-digit MPIN, verify balances and ledger rows update once, and confirm `[MPIN entered]` (never the PIN digits) appears in chat history.
+
+### Where to Read Logs
+- **Application & face/security logs (`bankvoiceai.*`, Uvicorn access logs):**
+  ```bash
+  docker compose --env-file .env.aws logs -f app
+  docker compose --env-file .env.aws logs --tail=200 app | grep "1:1 face login"
+  ```
+- **PostgreSQL logs:**
+  ```bash
+  docker compose --env-file .env.aws logs --tail=100 db
+  ```
+- **Nginx reverse-proxy logs (on EC2 host):**
+  - `/var/log/nginx/access.log`
+  - `/var/log/nginx/error.log`
+- **Scheduled backup log (if cron is enabled):**
+  - `~/nidhivani_backups/backup.log`
+
+---
+
+## 5. Template for Future Phases (Copy for Phases 5–8)
+
+```markdown
+### Phase X (`<prev-tag-or-sha>..<merge-sha>`, tag `<tag-name>`) — <Short Phase Title>
+- **New / updated environment variable NAMES and code defaults:**
+  - `ENV_VAR_NAME` — default `<default>` (<purpose>; <file>)
+  - *(or "None.")*
+- **Automatic `init_db()` schema migrations:**
+  - `<table_name>`: `<column_name> <SQL_TYPE_AND_DEFAULT>`
+  - *(or "None.")*
+- **`deploy/` changes & service reloads:**
+  - `<deploy/file/path>` — <what changed> → run `<sudo nginx -t && sudo systemctl reload nginx / docker compose ...>`
+  - *(or "None.")*
+- **Dependencies / new models & download steps:**
+  - `<requirements.txt changes / model artifacts + download command>`
+  - *(or "None.")*
+- **One-off scripts / data migrations (in order):**
+  1. `<dry-run command>`
+  2. `<--apply command>`
+  3. `<post-migration backup / cleanup>`
+  - *(or "None.")*
+- **Phase-specific smoke tests:**
+  - `<test case 1>`
+  - `<test case 2>`
+```
