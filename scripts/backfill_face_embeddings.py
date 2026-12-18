@@ -1,5 +1,5 @@
 """
-Backfill raw user.face_image photos into 512-dim pgvector face_embedding vectors.
+Backfill raw user.face_image photos into 128-dim pgvector face_embedding vectors.
 
 Usage:
     python scripts/backfill_face_embeddings.py           # Dry run (default; writes nothing)
@@ -24,7 +24,7 @@ if str(ROOT_DIR) not in sys.path:
 load_dotenv(ROOT_DIR / ".env")
 
 from database import engine, init_db  # noqa: E402
-from inference import FACE_MODEL_VERSION, NoFaceDetectedError  # noqa: E402
+from inference import SFACE_MODEL_VERSION, NoFaceDetectedError  # noqa: E402
 from models import UserTable  # noqa: E402
 
 
@@ -70,7 +70,7 @@ def run_backfill(
             .where(
                 (UserTable.face_embedding.is_(None))
                 | (UserTable.face_model_version.is_(None))
-                | (UserTable.face_model_version != FACE_MODEL_VERSION)
+                | (UserTable.face_model_version != SFACE_MODEL_VERSION)
             )
             .order_by(UserTable.username)
         ).all()
@@ -113,13 +113,13 @@ def run_backfill(
             converted += 1
             if apply:
                 user.face_embedding = embedding
-                user.face_model_version = FACE_MODEL_VERSION
+                user.face_model_version = SFACE_MODEL_VERSION
                 user.face_image = None
                 session.add(user)
                 session.commit()
-                print(f"[{mode_label}] {user.username}: converted to {FACE_MODEL_VERSION} and cleared face_image.")
+                print(f"[{mode_label}] {user.username}: converted to {SFACE_MODEL_VERSION} and cleared face_image.")
             else:
-                print(f"[{mode_label}] {user.username}: would store {FACE_MODEL_VERSION} embedding and clear face_image.")
+                print(f"[{mode_label}] {user.username}: would store {SFACE_MODEL_VERSION} embedding and clear face_image.")
 
         summary = {
             "apply": apply,

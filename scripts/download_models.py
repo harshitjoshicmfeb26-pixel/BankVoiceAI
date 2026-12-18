@@ -23,6 +23,14 @@ FACE_REPO = "biometric-ai-lab/Face_Recognition"
 FACE_REVISION = "89cf83c08cbcaa44dfa5c0787db2765a7c07afd8"
 FACE_FILES = ["pytorch_model.bin", "yolov8s-face-lindevs.onnx"]
 
+YUNET_REPO = "opencv/face_detection_yunet"
+YUNET_REVISION = "3cc26e7f1014a5ee5d74a42acee58bafc9d0a310"
+YUNET_FILE = "face_detection_yunet_2023mar.onnx"
+
+SFACE_REPO = "opencv/face_recognition_sface"
+SFACE_REVISION = "3d7082438a6e4551e840c9b2bb60b71e8da4b524"
+SFACE_FILE = "face_recognition_sface_2021dec.onnx"
+
 
 def download_minilm() -> None:
     print(f"[1/2] Ensuring multilingual MiniLM model at {MINILM_DIR}...")
@@ -49,22 +57,26 @@ def download_minilm() -> None:
 
 
 def download_face_models() -> None:
-    print(f"[2/2] Pre-caching Face Recognition models ({FACE_REPO} @ {FACE_REVISION[:8]})...")
+    print(f"[2/2] Pre-caching Face Recognition models (legacy + YuNet + SFace)...")
+    targets = [(FACE_REPO, f, FACE_REVISION) for f in FACE_FILES] + [
+        (YUNET_REPO, YUNET_FILE, YUNET_REVISION),
+        (SFACE_REPO, SFACE_FILE, SFACE_REVISION),
+    ]
     total_bytes = 0
-    for filename in FACE_FILES:
+    for repo_id, filename, revision in targets:
         path = Path(
             hf_hub_download(
-                repo_id=FACE_REPO,
+                repo_id=repo_id,
                 filename=filename,
-                revision=FACE_REVISION,
+                revision=revision,
             )
         )
         if not path.exists():
-            raise RuntimeError(f"Failed to download {filename}")
+            raise RuntimeError(f"Failed to download {repo_id}/{filename}")
         size_mb = path.stat().st_size / (1024 * 1024)
         total_bytes += path.stat().st_size
-        print(f"      Cached {filename}: {size_mb:.1f} MB -> {path}")
-    print(f"      Total Face Recognition cache: {total_bytes / (1024 * 1024):.1f} MB")
+        print(f"      Cached {repo_id} @ {revision[:8]} / {filename}: {size_mb:.1f} MB -> {path}")
+    print(f"      Total Face model cache: {total_bytes / (1024 * 1024):.1f} MB")
 
 
 if __name__ == "__main__":

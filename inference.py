@@ -1,4 +1,5 @@
 import os
+import threading
 import cv2
 import numpy as np
 import torch
@@ -18,6 +19,16 @@ FACE_MODEL_REVISION = "89cf83c08cbcaa44dfa5c0787db2765a7c07afd8"
 FACE_MODEL_VERSION = f"Face_Recognition@{FACE_MODEL_REVISION[:12]}"
 RECOG_FILENAME = "pytorch_model.bin"
 YOLO_FILENAME = "yolov8s-face-lindevs.onnx"
+
+YUNET_REPO_ID = "opencv/face_detection_yunet"
+YUNET_FILENAME = "face_detection_yunet_2023mar.onnx"
+YUNET_REVISION = "3cc26e7f1014a5ee5d74a42acee58bafc9d0a310"
+
+SFACE_REPO_ID = "opencv/face_recognition_sface"
+SFACE_FILENAME = "face_recognition_sface_2021dec.onnx"
+SFACE_REVISION = "3d7082438a6e4551e840c9b2bb60b71e8da4b524"
+
+SFACE_MODEL_VERSION = f"SFace2021dec+YuNet2023mar@{SFACE_REVISION[:8]}+{YUNET_REVISION[:8]}"
 
 
 def cosine_similarity_from_embeddings(a, b) -> float:
@@ -212,3 +223,83 @@ class FaceAnalysis:
         is_same = similarity > threshold
 
         return similarity, is_same
+
+
+class SFaceAnalysis:
+    """OpenCV YuNet + SFace face detection and 128-dim L2-normalized embedding backend."""
+
+    def __init__(self, score_threshold: float = 0.6, nms_threshold: float = 0.3, top_k: int = 5000):
+        try:
+            print(f"Checking YuNet/SFace models ({SFACE_MODEL_VERSION})...")
+            yunet_path = hf_hub_download(
+                repo_id=YUNET_REPO_ID,
+                filename=YUNET_FILENAME,
+                revision=YUNET_REVISION,
+            )
+            sface_path = hf_hub_download(
+                repo_id=SFACE_REPO_ID,
+                filename=SFACE_FILENAME,
+                revision=SFACE_REVISION,
+            )
+        except Exception as e:
+            raise RuntimeError(f"Failed to download YuNet/SFace models from Hugging Face Hub.\nError: {e}")
+
+        self.detector = cv2.FaceDetectorYN.create(
+            yunet_path,
+            "",
+            (320, 320),
+            score_threshold,
+            nms_threshold,
+            top_k,
+        )
+        self.recognizer = cv2.FaceRecognizerSF.create(sface_path, "")
+        self._lock = threading.Lock()
+        print("OpenCV YuNet + SFace models loaded successfully!")
+
+    @staticmethod
+    def _to_bgr(image_source) -> np.ndarray:
+        if isinstance(image_source, str):
+            if not os.path.exists(image_source):
+                raise FileNotFoundError(f"Image not found: {image_source}")
+            with Image.open(image_source) as im:
+                rgb = np.asarray(im.convert("RGB"))
+            return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+        if isinstance(image_source, Image.Image):
+            rgb = np.asarray(image_source.convert("RGB"))
+            return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+        if isinstance(image_source, np.ndarray):
+            if image_source.ndim == 2:
+                return cv2.cvtColor(image_source, cv2.COLOR_GRAY2BGR)
+            return image_source.copy()
+        raise ValueError("Input must be filepath, PIL Image, or Numpy Array")
+
+    def embed(
+        self,
+        image_source,
+        expand_ratio: float = 0.01,
+        return_box_width: bool = False,
+    ) -> list[float] | tuple[list[float], int]:
+        """Detect the largest face with YuNet, align, extract SFace features, and L2-normalize to 128 floats."""
+        _ = expand_ratio  # Kept for signature compatibility with FaceAnalysis.embed
+        bgr = self._to_bgr(image_source)
+        img_h, img_w = bgr.shape[:2]
+
+        with self._lock:
+            self.detector.setInputSize((img_w, img_h))
+            _, faces = self.detector.detect(bgr)
+            if faces is None or len(faces) == 0:
+                raise NoFaceDetectedError("No face detected in image.")
+            best_face = max(faces, key=lambda f: float(f[2]) * float(f[3]))
+            box_width = max(1, int(round(float(best_face[2]))))
+            aligned = self.recognizer.alignCrop(bgr, best_face)
+            feat = self.recognizer.feature(aligned)
+
+        vec = np.asarray(feat, dtype=np.float32).reshape(-1)
+        norm = float(np.linalg.norm(vec))
+        if norm <= 0.0:
+            raise RuntimeError("SFace produced a zero-norm embedding vector.")
+        vec = vec / norm
+        result = [float(x) for x in vec.tolist()]
+        if return_box_width:
+            return result, box_width
+        return result

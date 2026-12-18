@@ -22,8 +22,12 @@ if str(REPO_ROOT) not in sys.path:
 from inference import (
     FACE_MODEL_REVISION,
     FACE_MODEL_VERSION,
+    SFACE_MODEL_VERSION,
+    SFACE_REVISION,
+    YUNET_REVISION,
     FaceAnalysis,
     NoFaceDetectedError,
+    SFaceAnalysis,
     cosine_similarity_from_embeddings,
 )
 from utils import DEFAULT_FACE_MATCH_THRESHOLD
@@ -104,16 +108,16 @@ def parse_lfw_pairs(pairs_txt: Path, lfw_funneled: Path) -> tuple[list[tuple[str
     return genuine, impostor
 
 
-def load_embedding_cache(cache_path: Path) -> dict[str, Optional[np.ndarray]]:
+def load_embedding_cache(cache_path: Path, expected_version: str) -> dict[str, Optional[np.ndarray]]:
     """Load cached embeddings keyed by relative path. None value indicates NoFaceDetectedError."""
     if not cache_path.is_file():
         return {}
     try:
         with np.load(cache_path, allow_pickle=False) as data:
             cached_version = str(data["model_version"].item()) if "model_version" in data else ""
-            if cached_version != FACE_MODEL_VERSION:
+            if cached_version != expected_version:
                 print(
-                    f"Ignoring cache {cache_path} (version {cached_version!r} != {FACE_MODEL_VERSION!r})."
+                    f"Ignoring cache {cache_path} (version {cached_version!r} != {expected_version!r})."
                 )
                 return {}
             keys = data["keys"].tolist()
@@ -128,11 +132,12 @@ def load_embedding_cache(cache_path: Path) -> dict[str, Optional[np.ndarray]]:
         return {}
 
 
-def save_embedding_cache(cache_path: Path, cache: dict[str, Optional[np.ndarray]]) -> None:
+def save_embedding_cache(cache_path: Path, cache: dict[str, Optional[np.ndarray]], model_version: str) -> None:
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     keys = sorted(cache.keys())
     n = len(keys)
-    embeddings = np.zeros((n, 512), dtype=np.float32)
+    emb_dim = next((int(v.shape[0]) for v in cache.values() if v is not None), 0)
+    embeddings = np.zeros((n, emb_dim), dtype=np.float32)
     valid = np.zeros((n,), dtype=bool)
     for i, key in enumerate(keys):
         vec = cache[key]
@@ -144,7 +149,7 @@ def save_embedding_cache(cache_path: Path, cache: dict[str, Optional[np.ndarray]
     with open(tmp_path, "wb") as fh:
         np.savez_compressed(
             fh,
-            model_version=np.array(FACE_MODEL_VERSION),
+            model_version=np.array(model_version),
             keys=np.array(keys),
             embeddings=embeddings,
             valid=valid,
@@ -156,25 +161,28 @@ def compute_unique_embeddings(
     unique_relpaths: list[str],
     lfw_funneled: Path,
     cache_path: Path,
-    analyzer: FaceAnalysis,
+    analyzer,
+    model_version: str,
     batch_size: int = 32,
-) -> dict[str, Optional[np.ndarray]]:
-    cache = load_embedding_cache(cache_path)
+) -> tuple[dict[str, Optional[np.ndarray]], Optional[float]]:
+    cache = load_embedding_cache(cache_path, model_version)
     missing = [p for p in unique_relpaths if p not in cache]
     print(
         f"Unique images needed: {len(unique_relpaths)} "
         f"(cache hits: {len(unique_relpaths) - len(missing)}, to compute: {len(missing)})"
     )
     if not missing:
-        return cache
+        return cache, None
 
-    if analyzer.device == "cpu":
+    if getattr(analyzer, "device", None) == "cpu":
         torch.set_num_threads(min(8, os.cpu_count() or 8))
 
     start = time.perf_counter()
     processed = 0
+    can_batch = batch_size > 1 and hasattr(analyzer, "yolo") and hasattr(analyzer, "model")
 
-    if batch_size <= 1:
+    if not can_batch:
+        progress_step = 500 if len(missing) >= 1000 else 100
         for rel in missing:
             img_path = lfw_funneled / rel
             with Image.open(img_path) as im:
@@ -185,7 +193,7 @@ def compute_unique_embeddings(
                 except NoFaceDetectedError:
                     cache[rel] = None
             processed += 1
-            if processed % 100 == 0 or processed == len(missing):
+            if processed % progress_step == 0 or processed == len(missing):
                 elapsed = time.perf_counter() - start
                 rate = processed / elapsed if elapsed > 0 else 0.0
                 remaining = (len(missing) - processed) / rate if rate > 0 else 0.0
@@ -194,7 +202,7 @@ def compute_unique_embeddings(
                     f"({rate:.2f} img/s, elapsed {elapsed:.1f}s, eta {remaining:.1f}s)"
                 )
             if processed % 500 == 0:
-                save_embedding_cache(cache_path, cache)
+                save_embedding_cache(cache_path, cache, model_version)
     else:
         for chunk_start in range(0, len(missing), batch_size):
             chunk_rels = missing[chunk_start : chunk_start + batch_size]
@@ -228,10 +236,11 @@ def compute_unique_embeddings(
                     f"({rate:.2f} img/s, elapsed {elapsed:.1f}s, eta {remaining:.1f}s)"
                 )
             if processed % (batch_size * 5) == 0:
-                save_embedding_cache(cache_path, cache)
+                save_embedding_cache(cache_path, cache, model_version)
 
-    save_embedding_cache(cache_path, cache)
-    return cache
+    total_embed_sec = time.perf_counter() - start
+    save_embedding_cache(cache_path, cache, model_version)
+    return cache, total_embed_sec / len(missing)
 
 
 def score_pairs(
@@ -335,6 +344,7 @@ def render_histogram(
     impostor_scores: np.ndarray,
     current_threshold: float,
     eer_threshold: float,
+    model_version: str,
     plot_path: Path,
 ) -> None:
     plot_path.parent.mkdir(parents=True, exist_ok=True)
@@ -373,7 +383,7 @@ def render_histogram(
         linewidth=1.8,
         label=f"EER threshold = {eer_threshold:.2f}",
     )
-    ax.set_title(f"LFW Cosine Similarity Distribution ({FACE_MODEL_VERSION})")
+    ax.set_title(f"LFW Cosine Similarity Distribution ({model_version})")
     ax.set_xlabel("Cosine Similarity Score")
     ax.set_ylabel("Pair Count")
     ax.grid(True, linestyle=":", alpha=0.5)
@@ -385,6 +395,9 @@ def render_histogram(
 
 def build_markdown_report(
     *,
+    backend: str,
+    model_version: str,
+    model_revision: str,
     lfw_funneled: Path,
     pairs_txt: Path,
     raw_genuine_count: int,
@@ -397,6 +410,7 @@ def build_markdown_report(
     sweep: list[dict],
     ops: dict,
     elapsed_sec: float,
+    sec_per_image: Optional[float],
     plot_rel: str,
     own_result: Optional[dict],
 ) -> str:
@@ -407,6 +421,7 @@ def build_markdown_report(
         if n_imp > 0
         else "No impostor pairs evaluated."
     )
+    speed_str = f"{sec_per_image:.4f}s/img" if sec_per_image is not None else "N/A (all cached)"
 
     lines = [
         "# Face Verification Threshold Evaluation Report",
@@ -415,13 +430,15 @@ def build_markdown_report(
         "",
         "| Metric | Value |",
         "| --- | --- |",
-        f"| Model version | `{FACE_MODEL_VERSION}` (rev `{FACE_MODEL_REVISION}`) |",
+        f"| Backend | `{backend}` |",
+        f"| Model version | `{model_version}` (rev `{model_revision}`) |",
         f"| LFW images folder | `{lfw_funneled}` |",
         f"| LFW pairs file | `{pairs_txt}` |",
         f"| Standard pairs in pairs.txt | {raw_genuine_count} same-person, {raw_impostor_count} different-person |",
         f"| Pair limit applied (`--limit`) | {limit if limit is not None else 'None (full dataset)'} |",
         f"| Genuine pairs evaluated / skipped (no face) | {gen_summary['count']} / {skipped_genuine} |",
         f"| Impostor pairs evaluated / skipped (no face) | {imp_summary['count']} / {skipped_impostor} |",
+        f"| Embedding speed | {speed_str} |",
         f"| Total runtime | {elapsed_sec:.2f}s |",
         "",
         f"> **Measurement note:** {reliability_note}",
@@ -530,19 +547,46 @@ def build_markdown_report(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Evaluate FaceAnalysis cosine similarity threshold on LFW.")
+    parser = argparse.ArgumentParser(description="Evaluate face verification cosine similarity threshold on LFW.")
+    parser.add_argument("--backend", choices=["legacy", "sface"], default="legacy", help="Face model backend to evaluate")
     parser.add_argument("--data-dir", type=Path, default=REPO_ROOT / "data" / "lfw")
-    parser.add_argument("--cache", type=Path, default=REPO_ROOT / "data" / "lfw_embeddings_cache.npz")
+    parser.add_argument("--cache", type=Path, default=None)
     parser.add_argument("--limit", type=int, default=None, help="Evaluate only first N pairs of each kind")
-    parser.add_argument("--batch-size", type=int, default=32, help="Batch size for FaceRecognitionModel forward pass")
+    parser.add_argument("--batch-size", type=int, default=32, help="Batch size for legacy FaceRecognitionModel forward pass")
     parser.add_argument("--own-dir", type=Path, default=None, help="Optional folder of photos of one person")
-    parser.add_argument("--report", type=Path, default=REPO_ROOT / "reports" / "face_threshold_report.md")
-    parser.add_argument("--plot", type=Path, default=REPO_ROOT / "reports" / "face_threshold_scores.png")
+    parser.add_argument("--report", type=Path, default=None)
+    parser.add_argument("--plot", type=Path, default=None)
     args = parser.parse_args()
+
+    backend_defaults = {
+        "legacy": {
+            "cache": REPO_ROOT / "data" / "lfw_embeddings_cache.npz",
+            "report": REPO_ROOT / "reports" / "face_threshold_report.md",
+            "plot": REPO_ROOT / "reports" / "face_threshold_scores.png",
+            "version": FACE_MODEL_VERSION,
+            "revision": FACE_MODEL_REVISION,
+            "factory": FaceAnalysis,
+        },
+        "sface": {
+            "cache": REPO_ROOT / "data" / "lfw_embeddings_cache_sface.npz",
+            "report": REPO_ROOT / "reports" / "face_threshold_report_sface.md",
+            "plot": REPO_ROOT / "reports" / "face_threshold_scores_sface.png",
+            "version": SFACE_MODEL_VERSION,
+            "revision": f"{SFACE_REVISION} / {YUNET_REVISION}",
+            "factory": SFaceAnalysis,
+        },
+    }[args.backend]
+
+    cache_path = args.cache or backend_defaults["cache"]
+    report_path = args.report or backend_defaults["report"]
+    plot_path = args.plot or backend_defaults["plot"]
+    model_version = backend_defaults["version"]
+    model_revision = backend_defaults["revision"]
 
     total_start = time.perf_counter()
     lfw_funneled, pairs_txt = ensure_lfw_downloaded(args.data_dir)
     raw_genuine, raw_impostor = parse_lfw_pairs(pairs_txt, lfw_funneled)
+    print(f"Backend        : {args.backend} ({model_version})")
     print(f"LFW images dir : {lfw_funneled}")
     print(f"LFW pairs file : {pairs_txt}")
     print(f"Standard pairs : {len(raw_genuine)} same-person, {len(raw_impostor)} different-person")
@@ -553,12 +597,13 @@ def main() -> None:
         print(f"Applying --limit {args.limit}: evaluating {len(genuine_pairs)} genuine + {len(impostor_pairs)} impostor pairs")
 
     unique_paths = sorted({p for pair in (genuine_pairs + impostor_pairs) for p in pair})
-    analyzer = FaceAnalysis()
-    embeddings = compute_unique_embeddings(
+    analyzer = backend_defaults["factory"]()
+    embeddings, sec_per_image = compute_unique_embeddings(
         unique_paths,
         lfw_funneled,
-        args.cache,
+        cache_path,
         analyzer,
+        model_version=model_version,
         batch_size=args.batch_size,
     )
 
@@ -573,16 +618,20 @@ def main() -> None:
     own_result = evaluate_own_dir(args.own_dir, analyzer) if args.own_dir else None
 
     elapsed = time.perf_counter() - total_start
-    plot_rel = args.plot.name
+    plot_rel = plot_path.name
     render_histogram(
         genuine_scores=genuine_scores,
         impostor_scores=impostor_scores,
         current_threshold=DEFAULT_FACE_MATCH_THRESHOLD,
         eer_threshold=ops["eer_row"]["threshold"],
-        plot_path=args.plot,
+        model_version=model_version,
+        plot_path=plot_path,
     )
 
     report_md = build_markdown_report(
+        backend=args.backend,
+        model_version=model_version,
+        model_revision=model_revision,
         lfw_funneled=lfw_funneled,
         pairs_txt=pairs_txt,
         raw_genuine_count=len(raw_genuine),
@@ -595,17 +644,21 @@ def main() -> None:
         sweep=sweep,
         ops=ops,
         elapsed_sec=elapsed,
+        sec_per_image=sec_per_image,
         plot_rel=plot_rel,
         own_result=own_result,
     )
-    args.report.parent.mkdir(parents=True, exist_ok=True)
-    args.report.write_text(report_md, encoding="utf-8")
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    report_path.write_text(report_md, encoding="utf-8")
 
     # Console summary
     print("\n=== LFW Threshold Evaluation Summary ===")
-    print(f"Model version          : {FACE_MODEL_VERSION}")
+    print(f"Backend                : {args.backend}")
+    print(f"Model version          : {model_version}")
     print(f"Genuine evaluated/skip : {gen_summary['count']} / {skipped_genuine}")
     print(f"Impostor evaluated/skip: {imp_summary['count']} / {skipped_impostor}")
+    if sec_per_image is not None:
+        print(f"Seconds per image      : {sec_per_image:.4f}s")
     print(
         f"Genuine scores         : min={gen_summary['min']:.4f}, p5={gen_summary['p5']:.4f}, "
         f"median={gen_summary['median']:.4f}, p95={gen_summary['p95']:.4f}, max={gen_summary['max']:.4f}"
@@ -640,8 +693,8 @@ def main() -> None:
             f"(valid={own_result['valid_images']}, skipped={own_result['skipped_images']}), "
             f"min={os_sum['min']:.4f}, median={os_sum['median']:.4f}, max={os_sum['max']:.4f}"
         )
-    print(f"Saved report           : {args.report}")
-    print(f"Saved plot             : {args.plot}")
+    print(f"Saved report           : {report_path}")
+    print(f"Saved plot             : {plot_path}")
     print(f"Total runtime          : {elapsed:.2f}s")
 
 

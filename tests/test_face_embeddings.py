@@ -14,7 +14,7 @@ from scripts.backfill_face_embeddings import run_backfill
 
 
 def _unit_vec(index: int = 0, scale: float = 1.0) -> list[float]:
-    vec = [0.0] * 512
+    vec = [0.0] * 128
     vec[index] = scale
     return vec
 
@@ -32,7 +32,7 @@ def _login_alice_password(client) -> str:
     return resp.json()["token"]
 
 
-def test_register_and_reset_face_store_512_embedding_and_clear_photo(client, monkeypatch):
+def test_register_and_reset_face_store_128_embedding_and_clear_photo(client, monkeypatch):
     face_b64 = _make_colored_image_b64((50, 100, 150))
     expected_vec = _unit_vec(3, 1.0)
 
@@ -84,9 +84,9 @@ def test_register_and_reset_face_store_512_embedding_and_clear_photo(client, mon
         alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
         for row in (u, alice):
             assert row.face_image is None
-            assert row.face_model_version == inference.FACE_MODEL_VERSION
+            assert row.face_model_version == inference.SFACE_MODEL_VERSION
             assert row.face_embedding is not None
-            assert len(row.face_embedding) == 512
+            assert len(row.face_embedding) == 128
             assert math.isclose(row.face_embedding[3], 1.0, abs_tol=1e-5)
         assert alice.failed_face_attempts == 0
         assert alice.face_locked_until is None
@@ -97,7 +97,7 @@ def test_face_login_calls_embed_once_and_does_not_call_compare(client, monkeypat
     with Session(engine) as session:
         alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
         alice.face_embedding = _unit_vec(7, 1.0)
-        alice.face_model_version = inference.FACE_MODEL_VERSION
+        alice.face_model_version = inference.SFACE_MODEL_VERSION
         alice.face_image = None
         session.add(alice)
         session.commit()
@@ -260,7 +260,7 @@ def test_backfill_face_embeddings_dry_run_and_apply(capsys):
         bob = session.exec(select(UserTable).where(UserTable.username == "bob")).first()
         charlie = session.exec(select(UserTable).where(UserTable.username == "charlie")).first()
         assert alice.face_image is None
-        assert alice.face_embedding is not None and len(alice.face_embedding) == 512
-        assert alice.face_model_version == inference.FACE_MODEL_VERSION
+        assert alice.face_embedding is not None and len(alice.face_embedding) == 128
+        assert alice.face_model_version == inference.SFACE_MODEL_VERSION
         assert bob.face_image is None and bob.face_embedding is None
         assert charlie.face_image is None and charlie.face_embedding is None

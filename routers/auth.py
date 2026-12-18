@@ -20,7 +20,7 @@ from models import UserTable, TransactionTable
 from assistant import chat_histories, client
 from google.genai import types
 from inference import (
-    FACE_MODEL_VERSION,
+    SFACE_MODEL_VERSION,
     NoFaceDetectedError,
     cosine_similarity_from_embeddings,
 )
@@ -377,8 +377,8 @@ MIN_IMAGE_BRIGHTNESS = 40.0
 def get_face_analyzer():
     global face_analyzer
     if face_analyzer is None:
-        from inference import FaceAnalysis
-        face_analyzer = FaceAnalysis(device='cpu')
+        from inference import SFaceAnalysis
+        face_analyzer = SFaceAnalysis()
     return face_analyzer
 
 
@@ -430,12 +430,12 @@ async def _compute_face_embedding_for_enrollment(face_image_base64: str) -> tupl
     try:
         analyzer = await run_in_threadpool(get_face_analyzer)
     except Exception:
-        _face_logger.exception("Failed to load FaceAnalysis model during enrollment")
+        _face_logger.exception("Failed to load SFaceAnalysis model during enrollment")
         raise HTTPException(status_code=503, detail="Face login is temporarily unavailable.")
 
     try:
         embedding = await run_in_threadpool(analyzer.embed, img)
-        return embedding, FACE_MODEL_VERSION
+        return embedding, SFACE_MODEL_VERSION
     except NoFaceDetectedError:
         raise HTTPException(status_code=400, detail="No face found in the photo. Please retake it.")
     except Exception:
@@ -482,14 +482,14 @@ async def face_login_endpoint(request: FaceLoginRequest, session: Session = Depe
     if locked:
         _raise_face_locked(secs_remaining)
 
-    if user.face_embedding is None or user.face_model_version != FACE_MODEL_VERSION:
+    if user.face_embedding is None or user.face_model_version != SFACE_MODEL_VERSION:
         _face_logger.warning("no current face embedding for '%s' (needs re-enrolment)", username_clean)
         raise HTTPException(status_code=401, detail="Face verification failed.")
 
     try:
         analyzer = await run_in_threadpool(get_face_analyzer)
     except Exception:
-        _face_logger.exception("Error loading local FaceAnalysis model")
+        _face_logger.exception("Error loading local SFaceAnalysis model")
         raise HTTPException(status_code=503, detail="Face login is temporarily unavailable.")
 
     threshold = utils.FACE_MATCH_THRESHOLD
@@ -502,7 +502,7 @@ async def face_login_endpoint(request: FaceLoginRequest, session: Session = Depe
             username_clean,
             similarity,
             threshold,
-            FACE_MODEL_VERSION,
+            SFACE_MODEL_VERSION,
             is_same,
             live_img.width,
             live_img.height,

@@ -7,8 +7,10 @@ import numpy as np
 import pytest
 import torch
 from PIL import Image
+from sqlalchemy import text
 from sqlmodel import Session, select
 
+import database
 import inference
 import routers.auth as auth_router
 import utils
@@ -17,7 +19,7 @@ from models import UserTable
 
 
 def _unit_vec(values: dict[int, float]) -> list[float]:
-    vec = [0.0] * 512
+    vec = [0.0] * 128
     for idx, val in values.items():
         vec[idx] = val
     norm = math.sqrt(sum(v * v for v in vec))
@@ -33,7 +35,7 @@ def _make_image_b64(color=(120, 140, 160), size=(64, 64)) -> str:
 
 def test_face_match_threshold_loader_defaults_and_validates(monkeypatch, caplog):
     monkeypatch.delenv("FACE_MATCH_THRESHOLD", raising=False)
-    assert utils._load_face_match_threshold() == 0.35
+    assert utils._load_face_match_threshold() == 0.36
 
     monkeypatch.setenv("FACE_MATCH_THRESHOLD", "0.52")
     assert utils._load_face_match_threshold() == pytest.approx(0.52)
@@ -43,7 +45,7 @@ def test_face_match_threshold_loader_defaults_and_validates(monkeypatch, caplog)
         with caplog.at_level(logging.WARNING, logger="bankvoiceai.security"):
             monkeypatch.setenv("FACE_MATCH_THRESHOLD", bad_value)
             loaded = utils._load_face_match_threshold()
-        assert loaded == 0.35
+        assert loaded == 0.36
         assert any("FACE_MATCH_THRESHOLD" in rec.message for rec in caplog.records)
 
 
@@ -56,7 +58,7 @@ def test_face_login_uses_configured_threshold(client, monkeypatch):
     with Session(engine) as session:
         alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
         alice.face_embedding = enrolled_vec
-        alice.face_model_version = inference.FACE_MODEL_VERSION
+        alice.face_model_version = inference.SFACE_MODEL_VERSION
         alice.face_image = None
         alice.failed_face_attempts = 0
         alice.face_locked_until = None
@@ -90,7 +92,7 @@ def test_dark_frame_rejected_without_lockout_or_model_run(client, monkeypatch):
     with Session(engine) as session:
         alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
         alice.face_embedding = enrolled_vec
-        alice.face_model_version = inference.FACE_MODEL_VERSION
+        alice.face_model_version = inference.SFACE_MODEL_VERSION
         alice.failed_face_attempts = 0
         alice.face_locked_until = None
         session.add(alice)
@@ -169,7 +171,7 @@ def test_face_match_log_includes_size_brightness_and_box_width(client, monkeypat
     with Session(engine) as session:
         alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
         alice.face_embedding = enrolled_vec
-        alice.face_model_version = inference.FACE_MODEL_VERSION
+        alice.face_model_version = inference.SFACE_MODEL_VERSION
         alice.failed_face_attempts = 0
         alice.face_locked_until = None
         session.add(alice)
@@ -220,3 +222,122 @@ def test_face_analysis_embed_optionally_returns_box_width():
     vec, box_w = analyzer.embed(img, return_box_width=True)
     assert vec == vec_only
     assert box_w == 140
+
+
+def test_app_uses_sface_and_never_loads_legacy_face_analysis(monkeypatch):
+    constructed = []
+
+    class _StubSFace:
+        def __init__(self):
+            constructed.append("SFaceAnalysis")
+
+    def _forbid_legacy(*_args, **_kwargs):
+        raise AssertionError("Legacy FaceAnalysis must never be loaded by app")
+
+    monkeypatch.setattr(inference, "SFaceAnalysis", _StubSFace)
+    monkeypatch.setattr(inference.FaceAnalysis, "__init__", _forbid_legacy)
+    monkeypatch.setattr(auth_router, "face_analyzer", None)
+
+    analyzer = auth_router.get_face_analyzer()
+    assert isinstance(analyzer, _StubSFace)
+    assert constructed == ["SFaceAnalysis"]
+
+
+def test_sface_analysis_returns_128d_unit_vector_and_raises_on_no_face(monkeypatch):
+    class _StubDetector:
+        def __init__(self, faces):
+            self.faces = faces
+            self.input_sizes = []
+
+        def setInputSize(self, size):
+            self.input_sizes.append(size)
+
+        def detect(self, _bgr):
+            return 1, self.faces
+
+    class _StubRecognizer:
+        def alignCrop(self, _bgr, _face):
+            return np.zeros((112, 112, 3), dtype=np.uint8)
+
+        def feature(self, _aligned):
+            vec = np.zeros((1, 128), dtype=np.float32)
+            vec[0, 0] = 3.0
+            vec[0, 1] = 4.0
+            return vec
+
+    import threading
+
+    sface = inference.SFaceAnalysis.__new__(inference.SFaceAnalysis)
+    sface._lock = threading.Lock()
+    sface.recognizer = _StubRecognizer()
+    # Two faces: second box (width 90, height 100) is larger than first (width 40, height 40)
+    faces = np.array(
+        [
+            [10.0, 10.0, 40.0, 40.0] + [0.0] * 10 + [0.95],
+            [50.0, 50.0, 90.0, 100.0] + [0.0] * 10 + [0.92],
+        ],
+        dtype=np.float32,
+    )
+    sface.detector = _StubDetector(faces)
+
+    img = Image.new("RGB", (640, 480), color=(120, 130, 140))
+    emb, box_w = sface.embed(img, return_box_width=True)
+    assert sface.detector.input_sizes[-1] == (640, 480)
+    assert len(emb) == 128
+    assert math.isclose(emb[0], 0.6, abs_tol=1e-5)
+    assert math.isclose(emb[1], 0.8, abs_tol=1e-5)
+    assert math.isclose(sum(v * v for v in emb), 1.0, abs_tol=1e-5)
+    assert box_w == 90
+
+    sface.detector = _StubDetector(None)
+    with pytest.raises(inference.NoFaceDetectedError):
+        sface.embed(img)
+
+
+def test_init_db_migrates_512d_face_embedding_column_to_128d_and_clears_users(caplog):
+    assert engine.dialect.name == "postgresql"
+    legacy_vec = "[" + ",".join(["0.0"] * 511 + ["1.0"]) + "]"
+
+    with engine.connect() as conn:
+        conn.execute(text('UPDATE "user" SET face_embedding = NULL, face_model_version = NULL'))
+        conn.execute(text('ALTER TABLE "user" ALTER COLUMN face_embedding TYPE vector(512) USING NULL::vector(512)'))
+        conn.execute(
+            text(
+                'UPDATE "user" SET face_embedding = CAST(:v AS vector(512)), '
+                "face_model_version = 'Face_Recognition@89cf83c08cbc', "
+                "failed_face_attempts = 3, face_locked_until = '2099-01-01T00:00:00+00:00', "
+                "face_image = 'keep-me-marker' "
+                "WHERE username = 'alice'"
+            ),
+            {"v": legacy_vec},
+        )
+        conn.commit()
+
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="bankvoiceai.db"):
+        database.init_db()
+
+    with engine.connect() as conn:
+        col_type_str = conn.execute(
+            text(
+                "SELECT format_type(a.atttypid, a.atttypmod) "
+                "FROM pg_attribute a "
+                "JOIN pg_class c ON a.attrelid = c.oid "
+                "JOIN pg_namespace n ON c.relnamespace = n.oid "
+                "WHERE c.relname = 'user' AND a.attname = 'face_embedding' "
+                "AND a.attnum > 0 AND NOT a.attisdropped "
+                "AND n.nspname = current_schema()"
+            )
+        ).scalar_one()
+    assert col_type_str == "vector(128)"
+
+    with Session(engine) as session:
+        alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
+        assert alice.face_embedding is None
+        assert alice.face_model_version is None
+        assert alice.failed_face_attempts == 0
+        assert alice.face_locked_until is None
+        assert alice.face_image == "keep-me-marker"
+
+    assert any("cleared face embeddings for 1 user(s)" in rec.message for rec in caplog.records)
+

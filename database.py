@@ -1,4 +1,5 @@
 import datetime
+import logging
 import os
 from dotenv import load_dotenv
 from sqlmodel import SQLModel, create_engine, Session, select
@@ -6,6 +7,9 @@ from models import UserTable, TransactionTable, FixedDepositTable, BankKnowledge
 
 # Load environment variables
 load_dotenv()
+
+_db_logger = logging.getLogger("bankvoiceai.db")
+
 
 # Database Setup
 database_url = os.getenv("DATABASE_URL", "postgresql://postgres:postgres@localhost:5432/banking")
@@ -80,15 +84,53 @@ def init_db():
             with engine.connect() as conn:
                 conn.execute(text(f"ALTER TABLE {user_table_name} ADD COLUMN face_locked_until VARCHAR(40) DEFAULT NULL"))
                 conn.commit()
-        if 'face_embedding' not in columns:
-            with engine.connect() as conn:
-                col_type = "vector(512)" if engine.dialect.name == "postgresql" else "TEXT"
-                conn.execute(text(f"ALTER TABLE {user_table_name} ADD COLUMN face_embedding {col_type} DEFAULT NULL"))
-                conn.commit()
         if 'face_model_version' not in columns:
             with engine.connect() as conn:
                 conn.execute(text(f"ALTER TABLE {user_table_name} ADD COLUMN face_model_version VARCHAR(64) DEFAULT NULL"))
                 conn.commit()
+        if 'face_embedding' not in columns:
+            with engine.connect() as conn:
+                col_type = "vector(128)" if engine.dialect.name == "postgresql" else "TEXT"
+                conn.execute(text(f"ALTER TABLE {user_table_name} ADD COLUMN face_embedding {col_type} DEFAULT NULL"))
+                conn.commit()
+        elif engine.dialect.name == "postgresql":
+            with engine.connect() as conn:
+                col_type_str = conn.execute(
+                    text(
+                        "SELECT format_type(a.atttypid, a.atttypmod) "
+                        "FROM pg_attribute a "
+                        "JOIN pg_class c ON a.attrelid = c.oid "
+                        "JOIN pg_namespace n ON c.relnamespace = n.oid "
+                        "WHERE c.relname = 'user' AND a.attname = 'face_embedding' "
+                        "AND a.attnum > 0 AND NOT a.attisdropped "
+                        "AND n.nspname = current_schema()"
+                    )
+                ).scalar_one_or_none()
+                if col_type_str and col_type_str != "vector(128)":
+                    cleared_with_emb = conn.execute(
+                        text(
+                            'SELECT COUNT(*) FROM "user" '
+                            "WHERE face_embedding IS NOT NULL OR face_model_version IS NOT NULL"
+                        )
+                    ).scalar_one()
+                    reset_res = conn.execute(
+                        text(
+                            'UPDATE "user" '
+                            "SET face_embedding = NULL, face_model_version = NULL, "
+                            "failed_face_attempts = 0, face_locked_until = NULL"
+                        )
+                    )
+                    conn.execute(
+                        text('ALTER TABLE "user" ALTER COLUMN face_embedding TYPE vector(128) USING NULL::vector(128)')
+                    )
+                    conn.commit()
+                    msg = (
+                        f"Migrated user.face_embedding from {col_type_str} to vector(128); "
+                        f"cleared face embeddings for {cleared_with_emb} user(s) "
+                        f"({reset_res.rowcount} total user row(s) reset)."
+                    )
+                    _db_logger.info(msg)
+                    print(f"[DB] {msg}")
 
                 
         # Check if 'channel' column exists in 'transaction' table, and add it if missing (migration)

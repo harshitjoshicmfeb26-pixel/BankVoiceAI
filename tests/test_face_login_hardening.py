@@ -14,7 +14,7 @@ from routers import auth as auth_router
 
 
 def _unit_vec(index: int = 0, value: float = 1.0) -> list[float]:
-    vec = [0.0] * 512
+    vec = [0.0] * 128
     vec[index] = value
     return vec
 
@@ -30,7 +30,7 @@ def _enroll_alice_face(vec: list[float] | None = None) -> None:
     with Session(engine) as session:
         alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
         alice.face_embedding = vec if vec is not None else _unit_vec(0, 1.0)
-        alice.face_model_version = getattr(inference, "FACE_MODEL_VERSION", "Face_Recognition@89cf83c08cbc")
+        alice.face_model_version = inference.SFACE_MODEL_VERSION
         alice.face_image = None
         session.add(alice)
         session.commit()
@@ -324,11 +324,11 @@ def test_register_and_reset_face_validate_detected_face(client, monkeypatch):
     with Session(engine) as session:
         u = session.exec(select(UserTable).where(UserTable.username == "validfaceuser1")).first()
         alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
-        assert u is not None and u.face_embedding is not None and len(u.face_embedding) == 512
-        assert u.face_model_version == inference.FACE_MODEL_VERSION
+        assert u is not None and u.face_embedding is not None and len(u.face_embedding) == 128
+        assert u.face_model_version == inference.SFACE_MODEL_VERSION
         assert u.face_image is None
-        assert alice.face_embedding is not None and len(alice.face_embedding) == 512
-        assert alice.face_model_version == inference.FACE_MODEL_VERSION
+        assert alice.face_embedding is not None and len(alice.face_embedding) == 128
+        assert alice.face_model_version == inference.SFACE_MODEL_VERSION
         assert alice.face_image is None
 
 
