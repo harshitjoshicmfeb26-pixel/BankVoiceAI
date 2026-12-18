@@ -250,11 +250,56 @@ MPIN_MAX_FAILURES = 5
 MPIN_LOCK_MINUTES = 15
 ANSWER_MAX_FAILURES = 5
 ANSWER_LOCK_MINUTES = 15
+FACE_MAX_FAILURES = 5
+FACE_LOCK_MINUTES = 15
+DEFAULT_FACE_MATCH_THRESHOLD = 0.36
+DEFAULT_PASSIVE_LIVENESS_MIN_SCORE = 0.5
+
+
+def _load_bounded_float_env(env_name: str, default_value: float) -> float:
+    raw = os.getenv(env_name)
+    if raw is None or not raw.strip():
+        return default_value
+    try:
+        value = float(raw)
+    except ValueError:
+        logger.warning("Invalid %s=%r; falling back to %.2f", env_name, raw, default_value)
+        return default_value
+    if not math.isfinite(value) or not (0.0 < value < 1.0):
+        logger.warning(
+            "Out-of-range %s=%r (must be between 0 and 1); falling back to %.2f",
+            env_name,
+            raw,
+            default_value,
+        )
+        return default_value
+    return value
+
+
+def _load_face_match_threshold() -> float:
+    return _load_bounded_float_env("FACE_MATCH_THRESHOLD", DEFAULT_FACE_MATCH_THRESHOLD)
+
+
+def _load_passive_liveness_enforce() -> bool:
+    raw = os.getenv("PASSIVE_LIVENESS_ENFORCE")
+    if raw is None or not raw.strip():
+        return True
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _load_passive_liveness_min_score() -> float:
+    return _load_bounded_float_env("PASSIVE_LIVENESS_MIN_SCORE", DEFAULT_PASSIVE_LIVENESS_MIN_SCORE)
+
+
+FACE_MATCH_THRESHOLD = _load_face_match_threshold()
+PASSIVE_LIVENESS_ENFORCE = _load_passive_liveness_enforce()
+PASSIVE_LIVENESS_MIN_SCORE = _load_passive_liveness_min_score()
 
 # Whitelisted credential lockout schemas so SQL identifiers are never built from untrusted input.
 _LOCKOUT_COLUMN_MAP = {
     "mpin": ("failed_mpin_attempts", "mpin_locked_until"),
     "security_answer": ("failed_answer_attempts", "answer_locked_until"),
+    "face": ("failed_face_attempts", "face_locked_until"),
 }
 
 
@@ -375,6 +420,21 @@ def register_mpin_failure(session: Session, username: str) -> int:
 def reset_mpin_failures(session: Session, username: str) -> None:
     """Resets failed_mpin_attempts to 0 and clears mpin_locked_until."""
     _reset_credential_failures(session, username, "mpin")
+
+
+def is_face_locked(user) -> tuple[bool, int]:
+    """Returns (is_locked, seconds_remaining) for face login lockout."""
+    return _is_credential_locked(user, "face_locked_until")
+
+
+def register_face_failure(session: Session, username: str) -> int:
+    """Atomically increments failed_face_attempts and locks face login when threshold is reached."""
+    return _register_credential_failure(session, username, "face", FACE_MAX_FAILURES, FACE_LOCK_MINUTES)
+
+
+def reset_face_failures(session: Session, username: str) -> None:
+    """Resets failed_face_attempts to 0 and clears face_locked_until."""
+    _reset_credential_failures(session, username, "face")
 
 
 def check_mpin_with_lockout(

@@ -1,5 +1,5 @@
 from typing import Optional
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 class LoginRequest(BaseModel):
     username: str
@@ -20,8 +20,8 @@ class RegisterRequest(BaseModel):
     face_image_base64: Optional[str] = None
 
 class FaceLoginRequest(BaseModel):
-    username: Optional[str] = None
-    face_image_base64: str
+    username: str
+    frames: list[str] = Field(..., min_length=1, max_length=5)
 
 
 

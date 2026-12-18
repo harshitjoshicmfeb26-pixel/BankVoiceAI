@@ -15,7 +15,7 @@ from langchain_core.messages import HumanMessage, AIMessage
 
 from database import get_db_session
 from models import UserTable, TransactionTable, FixedDepositTable
-from transfers import execute_transfer
+from transfers import TransferError, execute_transfer
 from assistant import (
     client,
     current_user_var,
@@ -196,8 +196,15 @@ async def chat_endpoint(
                             source=source,
                             new_balance=result["new_balance"],
                         )
-                    except Exception as e:
+                    except TransferError as e:
                         response_text = get_translated_message("transfer_failed", effective_language, error=str(e))
+                    except Exception:
+                        logging.exception("Unexpected error during voice transfer execution for user '%s'", username)
+                        response_text = get_translated_message(
+                            "transfer_failed",
+                            effective_language,
+                            error="an internal error occurred",
+                        )
 
                     resp = {
                         "response": response_text,

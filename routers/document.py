@@ -1,4 +1,5 @@
 import base64
+import logging
 from fastapi import APIRouter, HTTPException, Form, Response
 
 router = APIRouter()
@@ -12,5 +13,6 @@ async def download_pdf(data: str = Form(...), filename: str = Form(...)):
             media_type="application/pdf",
             headers={"Content-Disposition": f"attachment; filename={filename}"}
         )
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Invalid PDF data: {str(e)}")
+    except Exception:
+        logging.exception("Failed to decode PDF payload for file '%s'", filename)
+        raise HTTPException(status_code=400, detail="Invalid PDF data.")

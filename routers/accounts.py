@@ -1,3 +1,4 @@
+import logging
 from typing import Optional
 from fastapi import APIRouter, HTTPException, Depends
 from sqlmodel import Session, select
@@ -46,8 +47,9 @@ async def transactions_endpoint(
             }
             for tx in txs
         ]
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception:
+        logging.exception("Error fetching transactions for user '%s'", username)
+        raise HTTPException(status_code=500, detail="Something went wrong. Please try again.")
 
 @router.get("/api/state")
 async def state_endpoint(
@@ -62,8 +64,9 @@ async def state_endpoint(
         return get_user_current_state(username, session)
     except HTTPException as he:
         raise he
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception:
+        logging.exception("Error fetching state for user '%s'", username)
+        raise HTTPException(status_code=500, detail="Something went wrong. Please try again.")
 
 @router.get("/api/users")
 async def get_users_endpoint(

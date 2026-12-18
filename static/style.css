@@ -2882,6 +2882,87 @@ body {
     animation: pulse 1.5s infinite;
 }
 
+.remembered-user-banner {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    margin-bottom: 0.75rem;
+    padding: 0.45rem 0.75rem;
+    border-radius: 8px;
+    background: rgba(56, 189, 248, 0.1);
+    color: var(--text-primary, #f8fafc);
+    font-size: 0.9rem;
+    font-weight: 500;
+}
+
+.face-username-input-row {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+}
+
+.face-username-input-row input {
+    flex: 1;
+}
+
+.face-username-mic-btn {
+    background: var(--gradient-brand);
+    border: none;
+    border-radius: 8px;
+    height: 42px;
+    padding: 0 0.75rem;
+    color: #fff;
+    font-size: 0.82rem;
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    transition: transform 0.2s, box-shadow 0.2s;
+}
+
+.face-username-mic-btn:hover {
+    transform: scale(1.03);
+    box-shadow: 0 4px 12px rgba(15, 41, 74, 0.2);
+}
+
+.face-username-mic-btn.listening {
+    background: var(--gradient-purple);
+    animation: listeningPulse 1.5s infinite;
+}
+
+.face-username-confirm {
+    margin-top: 0.5rem;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    font-size: 0.88rem;
+}
+
+.face-confirm-yes-btn {
+    background: var(--gradient-brand);
+    color: #fff;
+    border: none;
+    border-radius: 6px;
+    padding: 0.25rem 0.75rem;
+    font-size: 0.82rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.inline-link-btn {
+    background: none;
+    border: none;
+    color: #38bdf8;
+    text-decoration: underline;
+    cursor: pointer;
+    font-size: 0.85rem;
+    padding: 0;
+}
+
 .action-btn {
     background: var(--gradient-brand, linear-gradient(135deg, #3b82f6, #06b6d4));
     color: #ffffff;
