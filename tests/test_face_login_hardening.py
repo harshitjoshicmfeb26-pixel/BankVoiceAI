@@ -20,7 +20,7 @@ def _unit_vec(index: int = 0, value: float = 1.0) -> list[float]:
 
 
 def _make_dummy_image_b64() -> str:
-    img = Image.new("RGB", (64, 64), color=(120, 140, 160))
+    img = Image.new("RGB", (128, 128), color=(120, 140, 160))
     buf = io.BytesIO()
     img.save(buf, format="JPEG")
     return base64.b64encode(buf.getvalue()).decode("ascii")

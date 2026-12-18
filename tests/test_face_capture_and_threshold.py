@@ -26,7 +26,7 @@ def _unit_vec(values: dict[int, float]) -> list[float]:
     return [v / norm for v in vec]
 
 
-def _make_image_b64(color=(120, 140, 160), size=(64, 64)) -> str:
+def _make_image_b64(color=(120, 140, 160), size=(128, 96)) -> str:
     img = Image.new("RGB", size, color=color)
     buf = io.BytesIO()
     img.save(buf, format="PNG")

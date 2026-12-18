@@ -3308,7 +3308,7 @@ async function triggerAutoFaceLogin() {
             let err = {};
             try { err = await response.json(); } catch (_) {}
             if (response.status === 401) {
-                faceLoginStatus.textContent = 'Face not recognised. Try again or use another login method.';
+                faceLoginStatus.textContent = err.detail || 'Face not recognised. Try again or use another login method.';
             } else if (response.status === 423) {
                 faceLoginStatus.textContent = err.detail || 'Face login is temporarily locked.';
             } else if (response.status === 503) {

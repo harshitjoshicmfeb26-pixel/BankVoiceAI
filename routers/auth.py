@@ -375,6 +375,7 @@ face_analyzer = None
 passive_liveness_checker = None
 _face_logger = logging.getLogger("bankvoiceai.face")
 MIN_IMAGE_BRIGHTNESS = 40.0
+MIN_FACE_BOX_WIDTH = 80
 
 
 def get_face_analyzer():
@@ -452,18 +453,51 @@ async def _compute_face_embedding_for_enrollment(face_image_base64: str) -> tupl
         _face_logger.exception("Face embedding error during enrollment")
         raise HTTPException(status_code=503, detail="Face login is temporarily unavailable.")
 
-    # Shadow-mode passive liveness score on enrolment (log only; never block).
-    try:
-        checker = await run_in_threadpool(get_passive_liveness_checker)
-        real_score = await run_in_threadpool(checker.score, bgr, face_box)
+    face_box_w = max(1, int(round(float(face_box[2]))))
+    if face_box_w < MIN_FACE_BOX_WIDTH:
         _face_logger.info(
-            "Enrollment passive liveness (shadow): real_score=%.3f size=%dx%d",
-            real_score,
+            "Enrollment rejected (face too small): face_box_w=%d min=%d size=%dx%d",
+            face_box_w,
+            MIN_FACE_BOX_WIDTH,
             img.width,
             img.height,
         )
+        raise HTTPException(status_code=400, detail="Please move closer to the camera.")
+
+    enforce = utils.PASSIVE_LIVENESS_ENFORCE
+    min_score = utils.PASSIVE_LIVENESS_MIN_SCORE
+    checker = None
+    try:
+        checker = await run_in_threadpool(get_passive_liveness_checker)
     except Exception:
+        if enforce:
+            _face_logger.exception("Failed to load PassiveLivenessChecker during enrollment")
+            raise HTTPException(status_code=503, detail="Face login is temporarily unavailable.")
         _face_logger.warning("Passive liveness shadow check skipped during enrollment", exc_info=True)
+
+    if checker is not None:
+        try:
+            real_score = float(await run_in_threadpool(checker.score, bgr, face_box))
+        except Exception:
+            if enforce:
+                _face_logger.exception("Passive liveness scoring error during enrollment")
+                raise HTTPException(status_code=503, detail="Face login is temporarily unavailable.")
+            _face_logger.warning("Passive liveness shadow check skipped during enrollment", exc_info=True)
+        else:
+            _face_logger.info(
+                "Enrollment passive liveness: real_score=%.3f size=%dx%d face_box_w=%d enforce=%s min_score=%.4g",
+                real_score,
+                img.width,
+                img.height,
+                face_box_w,
+                "on" if enforce else "off",
+                min_score,
+            )
+            if enforce and real_score < min_score:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Face scan could not be verified as live. Please retake it in good light.",
+                )
 
     return embedding, SFACE_MODEL_VERSION
 
@@ -526,6 +560,45 @@ async def face_login_endpoint(request: FaceLoginRequest, session: Session = Depe
     min_score = utils.PASSIVE_LIVENESS_MIN_SCORE
     threshold = utils.FACE_MATCH_THRESHOLD
 
+    extracted: list[dict] = []
+    try:
+        for img in decoded_frames:
+            try:
+                embedding, face_box, bgr = await run_in_threadpool(_extract_face_with_box, analyzer, img)
+            except NoFaceDetectedError:
+                continue
+            extracted.append(
+                {
+                    "similarity": cosine_similarity_from_embeddings(user.face_embedding, embedding),
+                    "face_box": face_box,
+                    "box_w": max(1, int(round(float(face_box[2])))),
+                    "bgr": bgr,
+                }
+            )
+    except Exception:
+        _face_logger.exception("Local face match error for user '%s'", username_clean)
+        raise HTTPException(status_code=503, detail="Face login is temporarily unavailable.")
+
+    if not extracted:
+        _face_logger.info("No face detected in any live frame for user '%s'", username_clean)
+        _handle_face_verification_failure(session, username_clean)
+
+    best_idx = max(range(len(extracted)), key=lambda idx: extracted[idx]["similarity"])
+    best_frame = extracted[best_idx]
+    best_similarity = best_frame["similarity"]
+    best_box_w = best_frame["box_w"]
+
+    if best_box_w < MIN_FACE_BOX_WIDTH:
+        _face_logger.info(
+            "Face login rejected (face too small) for '%s': face_box_w=%d min=%d size=%dx%d",
+            username_clean,
+            best_box_w,
+            MIN_FACE_BOX_WIDTH,
+            decoded_frames[0].width,
+            decoded_frames[0].height,
+        )
+        raise HTTPException(status_code=400, detail="Please move closer to the camera.")
+
     try:
         liveness_checker = await run_in_threadpool(get_passive_liveness_checker)
     except Exception:
@@ -535,31 +608,19 @@ async def face_login_endpoint(request: FaceLoginRequest, session: Session = Depe
         _face_logger.warning("PassiveLivenessChecker unavailable in shadow mode; scoring skipped", exc_info=True)
         liveness_checker = None
 
-    similarities: list[float] = []
     real_scores: list[float] = []
-    box_widths: list[int] = []
-    try:
-        for img in decoded_frames:
-            try:
-                embedding, face_box, bgr = await run_in_threadpool(_extract_face_with_box, analyzer, img)
-            except NoFaceDetectedError:
-                continue
-            similarities.append(cosine_similarity_from_embeddings(user.face_embedding, embedding))
-            box_widths.append(max(1, int(round(float(face_box[2])))))
-            if liveness_checker is not None:
-                score_val = await run_in_threadpool(liveness_checker.score, bgr, face_box)
+    if liveness_checker is not None:
+        try:
+            for item in extracted:
+                score_val = await run_in_threadpool(liveness_checker.score, item["bgr"], item["face_box"])
                 real_scores.append(float(score_val))
-    except Exception:
-        _face_logger.exception("Local face match error for user '%s'", username_clean)
-        raise HTTPException(status_code=503, detail="Face login is temporarily unavailable.")
+        except Exception:
+            if enforce:
+                _face_logger.exception("Passive liveness scoring error for user '%s'", username_clean)
+                raise HTTPException(status_code=503, detail="Face login is temporarily unavailable.")
+            _face_logger.warning("PassiveLivenessChecker failed in shadow mode; scoring skipped", exc_info=True)
+            real_scores = []
 
-    if not similarities:
-        _face_logger.info("No face detected in any live frame for user '%s'", username_clean)
-        _handle_face_verification_failure(session, username_clean)
-
-    best_idx = max(range(len(similarities)), key=lambda idx: similarities[idx])
-    best_similarity = similarities[best_idx]
-    best_box_w = box_widths[best_idx]
     liveness_score = float(statistics.median(real_scores)) if real_scores else None
     elapsed_ms = (time.perf_counter() - start_time) * 1000.0
     sample_img = decoded_frames[0]
@@ -584,7 +645,10 @@ async def face_login_endpoint(request: FaceLoginRequest, session: Session = Depe
     )
 
     if enforce and (liveness_score is None or liveness_score < min_score):
-        raise HTTPException(status_code=401, detail="Face verification failed.")
+        raise HTTPException(
+            status_code=401,
+            detail="Face not verified. Please look directly at the camera.",
+        )
 
     if best_similarity >= threshold:
         reset_face_failures(session, username_clean)

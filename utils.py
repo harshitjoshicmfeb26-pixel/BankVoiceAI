@@ -281,7 +281,9 @@ def _load_face_match_threshold() -> float:
 
 
 def _load_passive_liveness_enforce() -> bool:
-    raw = os.getenv("PASSIVE_LIVENESS_ENFORCE", "false")
+    raw = os.getenv("PASSIVE_LIVENESS_ENFORCE")
+    if raw is None or not raw.strip():
+        return True
     return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
