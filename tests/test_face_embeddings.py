@@ -120,7 +120,7 @@ def test_face_login_calls_embed_once_and_does_not_call_compare(client, monkeypat
 
         def analyze_frame(self, _img):
             calls["analyze"] += 1
-            yaw = 0.01 if self.idx < 3 else 0.40 * auth_router.YAW_SIGN
+            yaw = 0.01 if self.idx < 3 else 0.28 * auth_router.YAW_SIGN
             self.idx = (self.idx + 1) % 10
             return {"embedding": list(mode["vec"]), "face_box_w": 150, "face_count": 1, "yaw": yaw}
 
@@ -188,7 +188,7 @@ def test_no_endpoint_exposes_face_fields(client, monkeypatch):
             return _unit_vec(2, 1.0)
 
         def analyze_frame(self, _img):
-            yaw = 0.01 if self.idx < 3 else 0.40 * auth_router.YAW_SIGN
+            yaw = 0.01 if self.idx < 3 else 0.28 * auth_router.YAW_SIGN
             self.idx = (self.idx + 1) % 10
             return {"embedding": _unit_vec(2, 1.0), "face_box_w": 150, "face_count": 1, "yaw": yaw}
 

@@ -26,7 +26,7 @@ class FaceChallengeRequest(BaseModel):
 class FaceLoginRequest(BaseModel):
     username: str
     challenge_id: str
-    frames: list[str] = Field(..., min_length=6, max_length=16)
+    frames: list[str] = Field(..., min_length=6, max_length=12)
 
 
 

@@ -377,14 +377,12 @@ _face_logger = logging.getLogger("bankvoiceai.face")
 # Face capture & liveness policy constants
 MIN_IMAGE_BRIGHTNESS = 40.0
 FACE_CHALLENGE_TTL_SECONDS = 60
-FACE_CHALLENGE_INTERVAL_MS = 400
-FACE_CHALLENGE_NEUTRAL_MS = 1200
-FACE_CHALLENGE_STEP_MS = 2400
+FACE_CHALLENGE_FRAMES = 10
+FACE_CHALLENGE_INTERVAL_MS = 350
 FACE_CHALLENGE_SEQUENCES = (("left",), ("right",), ("left", "right"), ("right", "left"))
 LIVENESS_MIN_FACE_FRAMES = 6
 LIVENESS_NEUTRAL_YAW = 0.10
-LIVENESS_TURN_YAW = 0.35
-LIVENESS_TURN_CONSECUTIVE_FRAMES = 2
+LIVENESS_TURN_YAW = 0.20
 LIVENESS_SAME_FACE_MIN = 0.30
 # +1: captured webcam frames are un-mirrored; turning to the user's LEFT shifts nose toward +x (positive yaw).
 YAW_SIGN = 1
@@ -486,26 +484,6 @@ def _classify_yaw(yaw: float) -> str:
     return "mid"
 
 
-def _has_consecutive_turn_sequence(face_labels: list[str], challenge_steps: list[str]) -> bool:
-    try:
-        pos = face_labels.index("neutral") + 1
-    except ValueError:
-        return False
-
-    run_len = LIVENESS_TURN_CONSECUTIVE_FRAMES
-    for step in challenge_steps:
-        matched = False
-        while pos <= len(face_labels) - run_len:
-            if all(face_labels[pos + offset] == step for offset in range(run_len)):
-                pos += run_len
-                matched = True
-                break
-            pos += 1
-        if not matched:
-            return False
-    return True
-
-
 def _evaluate_liveness_and_identity(
     analyzed_frames: list[dict],
     frame_labels: list[str],
@@ -517,7 +495,14 @@ def _evaluate_liveness_and_identity(
         return False, "too_few_faces", None, None, None
 
     face_labels = [lbl for lbl in frame_labels if lbl != "no_face"]
-    seq_ok = _has_consecutive_turn_sequence(face_labels, challenge_steps)
+    required_seq = ["neutral"] + list(challenge_steps)
+    seq_pos = 0
+    for lbl in face_labels:
+        if lbl == required_seq[seq_pos]:
+            seq_pos += 1
+            if seq_pos == len(required_seq):
+                break
+    seq_ok = seq_pos == len(required_seq)
 
     neutral_frames = [
         frame for frame, lbl in zip(analyzed_frames, face_labels)
@@ -558,13 +543,6 @@ async def face_challenge_endpoint(request: FaceChallengeRequest):
         del face_challenges[existing_id]
 
     steps = list(secrets.choice(FACE_CHALLENGE_SEQUENCES))
-    neutral_frames = FACE_CHALLENGE_NEUTRAL_MS // FACE_CHALLENGE_INTERVAL_MS
-    step_frames = FACE_CHALLENGE_STEP_MS // FACE_CHALLENGE_INTERVAL_MS
-    phases = [{"type": "neutral", "duration_ms": FACE_CHALLENGE_NEUTRAL_MS, "frames": neutral_frames}]
-    for step in steps:
-        phases.append({"type": step, "duration_ms": FACE_CHALLENGE_STEP_MS, "frames": step_frames})
-    total_frames = neutral_frames + step_frames * len(steps)
-
     challenge_id = secrets.token_urlsafe(16)
     face_challenges[challenge_id] = {
         "username": username_clean,
@@ -576,11 +554,8 @@ async def face_challenge_endpoint(request: FaceChallengeRequest):
         "challenge_id": challenge_id,
         "steps": steps,
         "expires_in": FACE_CHALLENGE_TTL_SECONDS,
-        "frames": total_frames,
+        "frames": FACE_CHALLENGE_FRAMES,
         "interval_ms": FACE_CHALLENGE_INTERVAL_MS,
-        "neutral_ms": FACE_CHALLENGE_NEUTRAL_MS,
-        "step_ms": FACE_CHALLENGE_STEP_MS,
-        "phases": phases,
     }
 
 

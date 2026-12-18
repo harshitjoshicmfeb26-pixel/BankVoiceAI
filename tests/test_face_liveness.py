@@ -75,18 +75,23 @@ class _ScriptedAnalyzer:
 
 def _yaw_for_step(step: str) -> float:
     if step == "left":
-        return 0.40 * auth_router.YAW_SIGN
+        return 0.28 * auth_router.YAW_SIGN
     if step == "right":
-        return -0.40 * auth_router.YAW_SIGN
+        return -0.28 * auth_router.YAW_SIGN
     raise ValueError(step)
 
 
 def _passing_script_for_steps(steps: list[str], embedding: list[float]) -> list[dict]:
-    # 3 neutral frames + 6 frames per step (9 for one step, 15 for two)
+    # 10 frames: 3 neutral, then 3 per step (or 6 for single step)
     script = [{"yaw": 0.02, "embedding": embedding} for _ in range(3)]
-    for step in steps:
-        y = _yaw_for_step(step)
-        script.extend({"yaw": y, "embedding": embedding} for _ in range(6))
+    if len(steps) == 1:
+        y = _yaw_for_step(steps[0])
+        script.extend({"yaw": y, "embedding": embedding} for _ in range(7))
+    else:
+        y1 = _yaw_for_step(steps[0])
+        y2 = _yaw_for_step(steps[1])
+        script.extend({"yaw": y1, "embedding": embedding} for _ in range(3))
+        script.extend({"yaw": y2, "embedding": embedding} for _ in range(4))
     return script
 
 
@@ -94,21 +99,17 @@ def _passing_script_for_steps(steps: list[str], embedding: list[float]) -> list[
 def test_liveness_passes_for_all_challenge_sequences(client, monkeypatch, steps):
     stored = _enroll_alice()
     ch = _get_challenge(client, "alice", forced_steps=steps, monkeypatch=monkeypatch)
-    expected_frames = 3 + 6 * len(steps)
     assert ch["steps"] == steps
     assert ch["expires_in"] == 60
-    assert ch["frames"] == expected_frames
-    assert ch["interval_ms"] == 400
-    assert ch["phases"] == [{"type": "neutral", "duration_ms": 1200, "frames": 3}] + [
-        {"type": s, "duration_ms": 2400, "frames": 6} for s in steps
-    ]
+    assert ch["frames"] == 10
+    assert ch["interval_ms"] == 350
 
     monkeypatch.setattr(
         auth_router,
         "get_face_analyzer",
         lambda: _ScriptedAnalyzer(_passing_script_for_steps(steps, stored)),
     )
-    frames = [_make_frame_b64() for _ in range(expected_frames)]
+    frames = [_make_frame_b64() for _ in range(10)]
     resp = client.post(
         "/api/face-login",
         json={"username": "alice", "challenge_id": ch["challenge_id"], "frames": frames},
@@ -139,17 +140,17 @@ def test_liveness_fails_when_all_frames_neutral(client, monkeypatch):
 def test_liveness_fails_for_wrong_order(client, monkeypatch):
     stored = _enroll_alice()
     ch = _get_challenge(client, "alice", forced_steps=["left", "right"], monkeypatch=monkeypatch)
-    # Reverse order: neutral -> right -> left (15 frames for two-step challenge)
+    # Reverse order: neutral -> right -> left
     script = (
         [{"yaw": 0.0, "embedding": stored} for _ in range(3)]
-        + [{"yaw": _yaw_for_step("right"), "embedding": stored} for _ in range(6)]
-        + [{"yaw": _yaw_for_step("left"), "embedding": stored} for _ in range(6)]
+        + [{"yaw": _yaw_for_step("right"), "embedding": stored} for _ in range(3)]
+        + [{"yaw": _yaw_for_step("left"), "embedding": stored} for _ in range(4)]
     )
     monkeypatch.setattr(auth_router, "get_face_analyzer", lambda: _ScriptedAnalyzer(script))
 
     resp = client.post(
         "/api/face-login",
-        json={"username": "alice", "challenge_id": ch["challenge_id"], "frames": [_make_frame_b64() for _ in range(15)]},
+        json={"username": "alice", "challenge_id": ch["challenge_id"], "frames": [_make_frame_b64() for _ in range(10)]},
     )
     assert resp.status_code == 401
     with Session(engine) as session:
@@ -160,64 +161,21 @@ def test_liveness_fails_for_wrong_order(client, monkeypatch):
 def test_liveness_fails_when_turn_below_threshold(client, monkeypatch):
     stored = _enroll_alice()
     ch = _get_challenge(client, "alice", forced_steps=["left"], monkeypatch=monkeypatch)
-    # Turn reaches 0.23 (< LIVENESS_TURN_YAW=0.35), even with multiple frames -> fails
+    # Turn reaches 0.15 (< LIVENESS_TURN_YAW=0.20)
     script = (
-        [{"yaw": 0.02, "embedding": stored} for _ in range(3)]
-        + [{"yaw": 0.23 * auth_router.YAW_SIGN, "embedding": stored} for _ in range(6)]
+        [{"yaw": 0.02, "embedding": stored} for _ in range(4)]
+        + [{"yaw": 0.15 * auth_router.YAW_SIGN, "embedding": stored} for _ in range(6)]
     )
     monkeypatch.setattr(auth_router, "get_face_analyzer", lambda: _ScriptedAnalyzer(script))
 
     resp = client.post(
         "/api/face-login",
-        json={"username": "alice", "challenge_id": ch["challenge_id"], "frames": [_make_frame_b64() for _ in range(9)]},
+        json={"username": "alice", "challenge_id": ch["challenge_id"], "frames": [_make_frame_b64() for _ in range(10)]},
     )
     assert resp.status_code == 401
     with Session(engine) as session:
         alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
         assert alice.failed_face_attempts == 1
-
-
-def test_single_turned_frame_fails_and_two_consecutive_frames_pass(client, monkeypatch):
-    stored = _enroll_alice()
-    frames = [_make_frame_b64() for _ in range(9)]
-
-    # 1. Single frame at 0.40 -> fails (requires 2 consecutive frames)
-    ch1 = _get_challenge(client, "alice", forced_steps=["left"], monkeypatch=monkeypatch)
-    single_040 = (
-        [{"yaw": 0.02, "embedding": stored} for _ in range(4)]
-        + [{"yaw": 0.40 * auth_router.YAW_SIGN, "embedding": stored}]
-        + [{"yaw": 0.02, "embedding": stored} for _ in range(4)]
-    )
-    monkeypatch.setattr(auth_router, "get_face_analyzer", lambda: _ScriptedAnalyzer(single_040))
-    r1 = client.post("/api/face-login", json={"username": "alice", "challenge_id": ch1["challenge_id"], "frames": frames})
-    assert r1.status_code == 401
-
-    # 2. Two non-consecutive frames at 0.40 separated by neutral -> fails
-    ch2 = _get_challenge(client, "alice", forced_steps=["left"], monkeypatch=monkeypatch)
-    non_consec = (
-        [{"yaw": 0.02, "embedding": stored} for _ in range(3)]
-        + [
-            {"yaw": 0.40 * auth_router.YAW_SIGN, "embedding": stored},
-            {"yaw": 0.05, "embedding": stored},
-            {"yaw": 0.40 * auth_router.YAW_SIGN, "embedding": stored},
-        ]
-        + [{"yaw": 0.02, "embedding": stored} for _ in range(3)]
-    )
-    monkeypatch.setattr(auth_router, "get_face_analyzer", lambda: _ScriptedAnalyzer(non_consec))
-    r2 = client.post("/api/face-login", json={"username": "alice", "challenge_id": ch2["challenge_id"], "frames": frames})
-    assert r2.status_code == 401
-
-    # 3. Two consecutive frames at 0.40 -> passes!
-    ch3 = _get_challenge(client, "alice", forced_steps=["left"], monkeypatch=monkeypatch)
-    consec_040 = (
-        [{"yaw": 0.02, "embedding": stored} for _ in range(3)]
-        + [{"yaw": 0.40 * auth_router.YAW_SIGN, "embedding": stored} for _ in range(2)]
-        + [{"yaw": 0.02, "embedding": stored} for _ in range(4)]
-    )
-    monkeypatch.setattr(auth_router, "get_face_analyzer", lambda: _ScriptedAnalyzer(consec_040))
-    r3 = client.post("/api/face-login", json={"username": "alice", "challenge_id": ch3["challenge_id"], "frames": frames})
-    assert r3.status_code == 200
-    assert r3.json()["token"]
 
 
 def test_challenge_reuse_expiry_and_wrong_username_do_not_increment_failures(client, monkeypatch):
@@ -290,7 +248,7 @@ def test_old_single_image_payload_rejected_with_422(client):
 
     too_many = client.post(
         "/api/face-login",
-        json={"username": "alice", "challenge_id": "abc", "frames": [_make_frame_b64() for _ in range(17)]},
+        json={"username": "alice", "challenge_id": "abc", "frames": [_make_frame_b64() for _ in range(13)]},
     )
     assert too_many.status_code == 422
 

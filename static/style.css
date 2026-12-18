@@ -2834,36 +2834,6 @@ body {
     display: none;
 }
 
-.face-liveness-progress-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-top: 6px;
-}
-
-.face-liveness-progress-track {
-    flex: 1;
-    height: 6px;
-    background: rgba(255, 255, 255, 0.22);
-    border-radius: 999px;
-    overflow: hidden;
-}
-
-.face-liveness-progress-bar {
-    width: 0%;
-    height: 100%;
-    background: #60a5fa;
-    transition: width 0.15s linear;
-}
-
-.face-liveness-countdown {
-    font-size: 0.78rem;
-    font-weight: 600;
-    color: #bfdbfe;
-    min-width: 2.4rem;
-    text-align: right;
-}
-
 /* Moving Face Scanner Bar animation */
 .face-scanner-line {
     position: absolute;
