@@ -2,12 +2,15 @@ import os
 import math
 import datetime
 import contextvars
+import secrets
+import time
 from google import genai
 from google.genai import types
 from dotenv import load_dotenv
 from typing import Optional
 from sqlmodel import Session, select
 
+import payment_auth
 from database import engine
 from models import UserTable, TransactionTable, FixedDepositTable
 from translations import get_translated_message
@@ -270,11 +273,16 @@ def send_money(recipient: str, amount: float, source_account: str = "savings") -
 
             # Store the transaction details in pending state
             pending_transfers[sender] = {
+                "pending_id": secrets.token_urlsafe(16),
+                "created_at": time.time(),
+                "required": payment_auth.required_approval(session, sender, amount),
                 "recipient_username": db_recipient.username,
                 "recipient_name": db_recipient.name,
                 "amount": amount,
                 "source_account": source,
-                "attempts": 0
+                "attempts": 0,
+                "face_failures": 0,
+                "language": current_language_var.get(),
             }
 
             return f"PENDING_CONFIRMATION: A transfer of ₹{amount:.2f} to {db_recipient.name} from your {source} account is initiated. Please ask the user to state or enter their 4-digit MPIN for confirmation."

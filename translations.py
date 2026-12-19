@@ -41,6 +41,11 @@ def get_translated_message(key: str, lang: str, **kwargs) -> str:
             "en-in": "For your security, never share your PIN or password in chat. I have not stored or processed that message.",
             "hi-in": "आपकी सुरक्षा के लिए, चैट में कभी भी अपना पिन या पासवर्ड साझा न करें। मैंने वह संदेश सहेजा या संसाधित नहीं किया है।",
             "mr-in": "तुमच्या सुरक्षेसाठी, चॅटमध्ये कधीही तुमचा पिन किंवा पासवर्ड शेअर करू नका. मी तो संदेश जतन किंवा प्रक्रिया केलेला नाही."
+        },
+        "transfer_expired": {
+            "en-in": "This transfer request expired. Please ask again.",
+            "hi-in": "यह स्थानांतरण अनुरोध समाप्त हो गया है। कृपया फिर से अनुरोध करें।",
+            "mr-in": "ही हस्तांतरण विनंती कालबाह्य झाली आहे. कृपया पुन्हा विनंती करा."
         }
     }
     

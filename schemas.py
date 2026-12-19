@@ -46,7 +46,14 @@ class DirectPaymentRequest(BaseModel):
     recipient_username: str
     amount: float
     source_account: str
-    mpin: str
+    mpin: Optional[str] = None
+    frames: Optional[list[str]] = Field(default=None, min_length=1, max_length=5)
+
+
+class FacePaymentApproveRequest(BaseModel):
+    pending_id: str
+    frames: list[str] = Field(..., min_length=1, max_length=5)
+    mpin: Optional[str] = None
 
 class ResetVoiceRequest(BaseModel):
     username: str

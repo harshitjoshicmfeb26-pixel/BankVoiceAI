@@ -1,30 +1,34 @@
 import os
-import io
 import re
 import math
 import base64
 import hashlib
 import logging
-import statistics
 import time
 import datetime
 from typing import Optional
-import numpy as np
-from PIL import Image, ImageStat
 import utils
+from PIL import Image
 from fastapi import APIRouter, HTTPException, Depends
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from database import get_db_session
+import face_verification
+from face_verification import (
+    MIN_FACE_BOX_WIDTH,
+    MIN_IMAGE_BRIGHTNESS,
+    compute_image_brightness as _compute_image_brightness,
+    decode_base64_image as _decode_base64_image,
+    extract_face_with_box as _extract_face_with_box,
+)
 from models import UserTable, TransactionTable
 from assistant import chat_histories, client
 from google.genai import types
 from inference import (
     SFACE_MODEL_VERSION,
     NoFaceDetectedError,
-    cosine_similarity_from_embeddings,
 )
 from utils import (
     FACE_MAX_FAILURES,
@@ -374,8 +378,6 @@ async def reset_voice_endpoint(
 face_analyzer = None
 passive_liveness_checker = None
 _face_logger = logging.getLogger("bankvoiceai.face")
-MIN_IMAGE_BRIGHTNESS = 40.0
-MIN_FACE_BOX_WIDTH = 80
 
 
 def get_face_analyzer():
@@ -394,21 +396,6 @@ def get_passive_liveness_checker():
     return passive_liveness_checker
 
 
-def _decode_base64_image(raw_b64: str) -> Image.Image:
-    if not raw_b64 or not isinstance(raw_b64, str):
-        raise ValueError("Empty image payload")
-    payload = raw_b64.split(",", 1)[1] if "," in raw_b64 else raw_b64
-    if not payload.strip():
-        raise ValueError("Empty image payload")
-    img_bytes = base64.b64decode(payload, validate=True)
-    return Image.open(io.BytesIO(img_bytes)).convert("RGB")
-
-
-def _compute_image_brightness(img: Image.Image) -> float:
-    stat = ImageStat.Stat(img.convert("L"))
-    return float(stat.mean[0])
-
-
 def _ensure_image_brightness(img: Image.Image) -> float:
     brightness = _compute_image_brightness(img)
     if brightness < MIN_IMAGE_BRIGHTNESS:
@@ -417,18 +404,6 @@ def _ensure_image_brightness(img: Image.Image) -> float:
             detail="Image too dark. Please add light and try again.",
         )
     return brightness
-
-
-def _extract_face_with_box(analyzer, img: Image.Image) -> tuple[list[float], list[float], np.ndarray]:
-    """Extract normalized face embedding plus BGR image and [x, y, w, h] box for passive anti-spoofing."""
-    if hasattr(analyzer, "extract_face"):
-        res = analyzer.extract_face(img)
-        return res["embedding"], res["face_box"], res["bgr"]
-
-    embedding = analyzer.embed(img)
-    rgb = np.asarray(img.convert("RGB"))
-    bgr = rgb[:, :, ::-1].copy()
-    return embedding, [0.0, 0.0, float(img.width), float(img.height)], bgr
 
 
 async def _compute_face_embedding_for_enrollment(face_image_base64: str) -> tuple[list[float], str]:
@@ -521,18 +496,6 @@ def _handle_face_verification_failure(session: Session, username_clean: str) -> 
 
 @router.post("/api/face-login")
 async def face_login_endpoint(request: FaceLoginRequest, session: Session = Depends(get_db_session)):
-    start_time = time.perf_counter()
-
-    try:
-        decoded_frames = [_decode_base64_image(raw_frame) for raw_frame in request.frames]
-    except Exception:
-        raise HTTPException(status_code=400, detail="Invalid image.")
-
-    brightnesses = [_compute_image_brightness(img) for img in decoded_frames]
-    dark_count = sum(1 for b in brightnesses if b < MIN_IMAGE_BRIGHTNESS)
-    if dark_count > len(decoded_frames) / 2:
-        raise HTTPException(status_code=400, detail="Image too dark. Please add light and try again.")
-
     username_clean = request.username.lower().strip()
     if not username_clean:
         raise HTTPException(status_code=401, detail="Face verification failed.")
@@ -546,111 +509,65 @@ async def face_login_endpoint(request: FaceLoginRequest, session: Session = Depe
     if locked:
         _raise_face_locked(secs_remaining)
 
-    if user.face_embedding is None or user.face_model_version != SFACE_MODEL_VERSION:
+    res = await face_verification.verify_face_frames(
+        session,
+        user,
+        request.frames,
+        analyzer_getter=get_face_analyzer,
+        liveness_getter=get_passive_liveness_checker,
+    )
+
+    if res.reason == "invalid_image":
+        raise HTTPException(status_code=400, detail="Invalid image.")
+    if res.reason == "too_dark":
+        raise HTTPException(status_code=400, detail="Image too dark. Please add light and try again.")
+    if res.reason == "no_current_embedding":
         _face_logger.warning("no current face embedding for '%s' (needs re-enrolment)", username_clean)
         raise HTTPException(status_code=401, detail="Face verification failed.")
-
-    try:
-        analyzer = await run_in_threadpool(get_face_analyzer)
-    except Exception:
-        _face_logger.exception("Error loading local SFaceAnalysis model")
+    if res.reason in {"model_unavailable", "model_error"}:
         raise HTTPException(status_code=503, detail="Face login is temporarily unavailable.")
-
-    enforce = utils.PASSIVE_LIVENESS_ENFORCE
-    min_score = utils.PASSIVE_LIVENESS_MIN_SCORE
-    threshold = utils.FACE_MATCH_THRESHOLD
-
-    extracted: list[dict] = []
-    try:
-        for img in decoded_frames:
-            try:
-                embedding, face_box, bgr = await run_in_threadpool(_extract_face_with_box, analyzer, img)
-            except NoFaceDetectedError:
-                continue
-            extracted.append(
-                {
-                    "similarity": cosine_similarity_from_embeddings(user.face_embedding, embedding),
-                    "face_box": face_box,
-                    "box_w": max(1, int(round(float(face_box[2])))),
-                    "bgr": bgr,
-                }
-            )
-    except Exception:
-        _face_logger.exception("Local face match error for user '%s'", username_clean)
-        raise HTTPException(status_code=503, detail="Face login is temporarily unavailable.")
-
-    if not extracted:
+    if res.reason == "no_face_detected":
         _face_logger.info("No face detected in any live frame for user '%s'", username_clean)
         _handle_face_verification_failure(session, username_clean)
-
-    best_idx = max(range(len(extracted)), key=lambda idx: extracted[idx]["similarity"])
-    best_frame = extracted[best_idx]
-    best_similarity = best_frame["similarity"]
-    best_box_w = best_frame["box_w"]
-
-    if best_box_w < MIN_FACE_BOX_WIDTH:
+    if res.reason == "face_too_small":
+        w_px = res.image_size[0] if res.image_size else 0
+        h_px = res.image_size[1] if res.image_size else 0
         _face_logger.info(
             "Face login rejected (face too small) for '%s': face_box_w=%d min=%d size=%dx%d",
             username_clean,
-            best_box_w,
+            res.best_box_w or 0,
             MIN_FACE_BOX_WIDTH,
-            decoded_frames[0].width,
-            decoded_frames[0].height,
+            w_px,
+            h_px,
         )
         raise HTTPException(status_code=400, detail="Please move closer to the camera.")
 
-    try:
-        liveness_checker = await run_in_threadpool(get_passive_liveness_checker)
-    except Exception:
-        if enforce:
-            _face_logger.exception("Error loading PassiveLivenessChecker while enforce is on")
-            raise HTTPException(status_code=503, detail="Face login is temporarily unavailable.")
-        _face_logger.warning("PassiveLivenessChecker unavailable in shadow mode; scoring skipped", exc_info=True)
-        liveness_checker = None
-
-    real_scores: list[float] = []
-    if liveness_checker is not None:
-        try:
-            for item in extracted:
-                score_val = await run_in_threadpool(liveness_checker.score, item["bgr"], item["face_box"])
-                real_scores.append(float(score_val))
-        except Exception:
-            if enforce:
-                _face_logger.exception("Passive liveness scoring error for user '%s'", username_clean)
-                raise HTTPException(status_code=503, detail="Face login is temporarily unavailable.")
-            _face_logger.warning("PassiveLivenessChecker failed in shadow mode; scoring skipped", exc_info=True)
-            real_scores = []
-
-    liveness_score = float(statistics.median(real_scores)) if real_scores else None
-    elapsed_ms = (time.perf_counter() - start_time) * 1000.0
-    sample_img = decoded_frames[0]
-    avg_brightness = sum(brightnesses) / len(brightnesses)
-
+    w_px, h_px = res.image_size or (0, 0)
     _face_logger.info(
         "1:1 face login for '%s': real_scores=[%s] liveness_score=%s "
         "best_similarity=%.4f threshold=%.4g enforce=%s liveness_min=%.4g "
         "size=%dx%d brightness=%.1f face_box_w=%s elapsed_ms=%.1f",
         username_clean,
-        ",".join(f"{s:.3f}" for s in real_scores),
-        f"{liveness_score:.3f}" if liveness_score is not None else "n/a",
-        best_similarity,
-        threshold,
-        "on" if enforce else "off",
-        min_score,
-        sample_img.width,
-        sample_img.height,
-        avg_brightness,
-        best_box_w,
-        elapsed_ms,
+        ",".join(f"{s:.3f}" for s in res.real_scores),
+        f"{res.liveness_score:.3f}" if res.liveness_score is not None else "n/a",
+        res.best_similarity or 0.0,
+        res.threshold,
+        "on" if res.enforce else "off",
+        res.liveness_min,
+        w_px,
+        h_px,
+        res.avg_brightness or 0.0,
+        res.best_box_w,
+        res.timings.get("total_ms", 0.0),
     )
 
-    if enforce and (liveness_score is None or liveness_score < min_score):
+    if not res.liveness_passed:
         raise HTTPException(
             status_code=401,
             detail="Face not verified. Please look directly at the camera.",
         )
 
-    if best_similarity >= threshold:
+    if res.identity_passed:
         reset_face_failures(session, username_clean)
         chat_histories[username_clean] = []
         token = create_access_token(username_clean)
