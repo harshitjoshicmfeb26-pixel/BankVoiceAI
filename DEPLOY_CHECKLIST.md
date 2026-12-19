@@ -117,6 +117,29 @@ Runbook for the single future AWS EC2 deployment after all planned phases are me
   ```
 - **One-off scripts to run:** `scripts/backfill_face_embeddings.py` (follow Section 3 below in exact order).
 
+### Phase 5 (`e79a08f..96ef01b`, tag `v7-face-payments`) — Face-Approved Payments
+- **New / updated environment variable NAMES and code defaults (add to `.env.aws` only if overriding defaults):**
+  - `FACE_ONLY_MAX_PER_TX` — code default `5000.0` (must be finite float `> 0`; max single transfer approved by face alone; `payment_auth.py`)
+  - `FACE_ONLY_ROLLING_CAP` — code default `10000.0` (must be finite float `> 0`; max 24-hour face-only total counted since the user's most recent MPIN-approved transfer; `payment_auth.py`)
+  - `PENDING_TRANSFER_TTL_SECONDS` — code default `180` (must be positive int; pending voice/chat transfer lifetime; `payment_auth.py`)
+  - `PENDING_FACE_MAX_FAILURES` — code default `3` (must be positive int; per-pending identity failures before returning `409` MPIN fallback; `payment_auth.py`)
+- **Automatic `init_db()` schema migrations (on `transaction` table):**
+  - `auth_method VARCHAR(32) DEFAULT NULL` (records `"face"`, `"face+mpin"`, or `"mpin"` on sender debit rows; existing rows remain `NULL`)
+- **New API endpoints:**
+  - `GET /api/payments/approval-requirements`
+  - `POST /api/transfers/approve-face`
+  - `POST /api/transfers/cancel`
+- **`deploy/` changes & service reloads:** None (`deploy/nginx/nidhivani.conf` unchanged).
+- **Dependencies / new models & download steps:** None (`requirements.txt` unchanged; reuses Phase 4 YuNet+SFace and MiniFASNet weights).
+- **One-off scripts / data migrations:** None.
+- **Phase-specific smoke tests:**
+  - Face-only payment up to Rs 5,000 succeeds cleanly with live camera approval (`200 OK`, ledger `auth_method="face"`).
+  - Payment above Rs 5,000 requires face + MPIN and displays `"MPIN needed for payments above Rs 5,000."` in the modal and voice prompt.
+  - Cumulative face-only payments exceeding the Rs 10,000 24-hour rolling cap require face + MPIN and show the rolling-total MPIN reason.
+  - Presenting a phone photo during payment approval shows `"Face not verified. Please look directly at the camera."` (`403`) with Retry and does **not** log the user out.
+  - Saying `"cancel"` (or Hindi/Marathi cancel words) while the modal is open cancels the payment (`POST /api/transfers/cancel` for chat; modal close + camera release for Quick Transfer).
+  - MPIN-only fallback (`Use MPIN instead` or typed MPIN in chat) still completes transfers for any amount.
+
 ---
 
 ## 3. Phase 4 Data Steps (Run in Exact Order)
@@ -211,6 +234,8 @@ docker compose --env-file .env.aws ps
 ```
 When returning cleanly to `main` later, run `git checkout main`.
 
+> **Rollback caveat after Phase 4 backfill:** Once `scripts/backfill_face_embeddings.py --apply` has cleared legacy `face_image` rows, rolling back to code older than Phase 4 makes **face login fail for everyone** (old code reads the emptied `face_image` column). Users must sign in with their password until you move the deployment forward to Phase 4+ again.
+
 ### Database Restore (Only If Data Is Damaged)
 Only restore the database if data was corrupted or lost—not for an application-only rollback:
 
@@ -232,7 +257,7 @@ docker compose --env-file .env.aws up -d app
 
 ---
 
-## 6. Template for Future Phases (Copy for Phases 5–8)
+## 6. Template for Future Phases (Copy for Phases 6–8)
 
 ```markdown
 ### Phase X (`<prev-tag-or-sha>..<merge-sha>`, tag `<tag-name>`) — <Short Phase Title>
