@@ -50,7 +50,7 @@ async def transactions_endpoint(
             }
             for tx in txs
         ]
-        _perf_logger.info(
+        _perf_logger.debug(
             "GET /api/transactions user='%s' rows=%d elapsed_ms=%.2f",
             username,
             len(rows),
@@ -73,7 +73,7 @@ async def state_endpoint(
         raise HTTPException(status_code=403, detail="Forbidden: You can only view account state for your own account.")
     try:
         state = get_user_current_state(username, session)
-        _perf_logger.info(
+        _perf_logger.debug(
             "GET /api/state user='%s' txs=%d fds=%d elapsed_ms=%.2f",
             username,
             len(state.get("transactions", [])),

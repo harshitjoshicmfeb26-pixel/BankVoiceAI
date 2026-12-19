@@ -120,7 +120,7 @@ def get_transaction_history(
             
         # Apply limit after filtering
         txs = txs[:limit]
-        _perf_logger.info(
+        _perf_logger.debug(
             "Voice get_transaction_history user='%s' rows=%d elapsed_ms=%.2f",
             query_user,
             len(txs),

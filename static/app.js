@@ -805,7 +805,7 @@ if (SpeechRecognition) {
 
     recognition.onend = () => {
         if (activeSpeechMode === 'payment_cancel') {
-            if (paymentModalState && paymentModalState.mode === 'chat' && !paymentModalInFlight && !modalCancelRecognitionBlocked) {
+            if (paymentModalState && !paymentModalInFlight && !modalCancelRecognitionBlocked) {
                 setTimeout(() => {
                     if (activeSpeechMode === 'payment_cancel' && paymentModalState && !paymentModalInFlight) {
                         try { recognition.start(); } catch (_) {}
@@ -1943,6 +1943,14 @@ function updateValueWithAnimation(element, newValue) {
     }
 }
 
+function logPerfMetric(label, elapsedMs) {
+    try {
+        if (localStorage.getItem('debugPerf') === '1') {
+            console.info(`[perf] ${label}_ms=${elapsedMs.toFixed(2)}`);
+        }
+    } catch (_) {}
+}
+
 // Load initial state for specific user session
 async function fetchInitialState(username, perfLabel = '') {
     const t0 = performance.now();
@@ -1955,7 +1963,7 @@ async function fetchInitialState(username, perfLabel = '') {
             apiStatusEl.className = "api-status connected";
             apiStatusEl.querySelector('.status-text').textContent = "Online";
             if (perfLabel) {
-                console.info(`[perf] ${perfLabel}_ms=${(performance.now() - t0).toFixed(2)}`);
+                logPerfMetric(perfLabel, performance.now() - t0);
             }
         }
     } catch (error) {
@@ -2820,7 +2828,7 @@ function switchDashboardTab(activeTabId) {
         if (voiceLedgerDirty) {
             renderFilteredTransactions(activeTransactions);
         }
-        console.info(`[perf] voice_transactions_ledger_open_ms=${(performance.now() - t0).toFixed(2)}`);
+        logPerfMetric('voice_transactions_ledger_open', performance.now() - t0);
     }
 
     updateFloatingMicVisibility();
@@ -3905,7 +3913,7 @@ function isModalCancelTranscript(transcript) {
 
 function startModalCancelRecognition() {
     if (typeof recognition === 'undefined' || !recognition) return;
-    if (!paymentModalState || paymentModalState.mode !== 'chat' || paymentModalInFlight) return;
+    if (!paymentModalState || paymentModalInFlight) return;
     modalCancelRecognitionBlocked = false;
     activeSpeechMode = 'payment_cancel';
     try {
@@ -4212,7 +4220,7 @@ async function captureAndSubmitPaymentModal() {
                     paymentFaceStatus.className = 'face-login-status error';
                 }
                 if (paymentFaceTryAgainBtn) paymentFaceTryAgainBtn.classList.remove('hidden');
-                if (requestState.mode === 'chat') startModalCancelRecognition();
+                if (requestState) startModalCancelRecognition();
                 return;
             }
             if (response.status === 409) {
@@ -4257,7 +4265,7 @@ async function captureAndSubmitPaymentModal() {
                 paymentFaceStatus.className = 'face-login-status error';
             }
             if (paymentFaceTryAgainBtn) paymentFaceTryAgainBtn.classList.remove('hidden');
-            if (requestState.mode === 'chat') startModalCancelRecognition();
+            if (requestState) startModalCancelRecognition();
             return;
         }
 
@@ -4273,7 +4281,7 @@ async function captureAndSubmitPaymentModal() {
             appendAssistantChatMessage(data.response, data.active_agent);
             const tPerf = performance.now();
             updateDashboard(data.state);
-            console.info(`[perf] recent_transactions_refresh_ms=${(performance.now() - tPerf).toFixed(2)}`);
+            logPerfMetric('recent_transactions_refresh', performance.now() - tPerf);
             speakText(data.response);
             if (mpinInputWrapper) mpinInputWrapper.classList.add('hidden');
             if (typeMpinInput) typeMpinInput.value = '';
@@ -4297,7 +4305,7 @@ async function captureAndSubmitPaymentModal() {
             paymentFaceStatus.className = 'face-login-status error';
         }
         if (paymentFaceTryAgainBtn) paymentFaceTryAgainBtn.classList.remove('hidden');
-        if (requestState && requestState.mode === 'chat') startModalCancelRecognition();
+        if (requestState) startModalCancelRecognition();
     } finally {
         paymentModalInFlight = false;
         setPaymentActionButtonsDisabled(false);
@@ -4366,6 +4374,9 @@ async function openPaymentFaceModal(config) {
     }
 
     paymentFaceModal.classList.remove('hidden');
+    if (!config.deferCountdown) {
+        startModalCancelRecognition();
+    }
     await startPaymentModalCamera();
 }
 
