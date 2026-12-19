@@ -2,16 +2,22 @@ import os
 import math
 import datetime
 import contextvars
+import logging
+import secrets
+import time
 from google import genai
 from google.genai import types
 from dotenv import load_dotenv
 from typing import Optional
 from sqlmodel import Session, select
 
+import payment_auth
 from database import engine
 from models import UserTable, TransactionTable, FixedDepositTable
 from translations import get_translated_message
 from utils import is_mpin_locked, log_token_usage
+
+_perf_logger = logging.getLogger("bankvoiceai.perf")
 
 # Load environment variables
 load_dotenv()
@@ -52,6 +58,7 @@ def get_fixed_deposit_details() -> str:
     if not username:
         return "Error: User is not authenticated."
         
+    t0 = time.perf_counter()
     with Session(engine) as session:
         fds = session.exec(select(FixedDepositTable).where(FixedDepositTable.username == username)).all()
         if not fds:
@@ -84,6 +91,7 @@ def get_transaction_history(
     if not query_user:
         return "Error: User is not authenticated."
         
+    t0 = time.perf_counter()
     with Session(engine) as session:
         # Verify authenticated user exists
         db_user = session.exec(select(UserTable).where(UserTable.username == query_user)).first()
@@ -112,6 +120,12 @@ def get_transaction_history(
             
         # Apply limit after filtering
         txs = txs[:limit]
+        _perf_logger.debug(
+            "Voice get_transaction_history user='%s' rows=%d elapsed_ms=%.2f",
+            query_user,
+            len(txs),
+            (time.perf_counter() - t0) * 1000.0,
+        )
         
         # Format the transaction list as a dictionary representation and store it in contextvar
         tx_list = [
@@ -176,6 +190,7 @@ def send_money(recipient: str, amount: float, source_account: str = "savings") -
     if source not in ["savings", "checking"]:
         return f"Error: Invalid source account '{source_account}'. Please choose 'savings' or 'checking'."
 
+    t0 = time.perf_counter()
     with Session(engine) as session:
         try:
             # Query Sender User object
@@ -269,12 +284,22 @@ def send_money(recipient: str, amount: float, source_account: str = "savings") -
                 return "Error: You cannot transfer money to yourself."
 
             # Store the transaction details in pending state
+            approval_info = payment_auth.evaluate_approval(session, sender, amount)
             pending_transfers[sender] = {
+                "pending_id": secrets.token_urlsafe(16),
+                "created_at": time.time(),
+                "required": approval_info["required"],
+                "reason": approval_info["reason"],
+                "rolling_total": approval_info["rolling_total"],
+                "face_only_max": approval_info["face_only_max"],
+                "face_only_cap": approval_info["face_only_cap"],
                 "recipient_username": db_recipient.username,
                 "recipient_name": db_recipient.name,
                 "amount": amount,
                 "source_account": source,
-                "attempts": 0
+                "attempts": 0,
+                "face_failures": 0,
+                "language": current_language_var.get(),
             }
 
             return f"PENDING_CONFIRMATION: A transfer of ₹{amount:.2f} to {db_recipient.name} from your {source} account is initiated. Please ask the user to state or enter their 4-digit MPIN for confirmation."
@@ -293,6 +318,7 @@ def get_balance() -> str:
     if not username:
         return "Error: User is not authenticated."
         
+    t0 = time.perf_counter()
     with Session(engine) as session:
         db_user = session.exec(select(UserTable).where(UserTable.username == username)).first()
         if not db_user:

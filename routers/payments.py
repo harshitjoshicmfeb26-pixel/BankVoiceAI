@@ -1,7 +1,10 @@
 import datetime
+import math
+import time
 from fastapi import APIRouter, HTTPException, Depends
 from sqlmodel import Session, select
 
+import payment_auth
 from database import get_db_session
 from models import UserTable, TransactionTable
 from schemas import DirectPaymentRequest
@@ -9,7 +12,28 @@ from transfers import MAX_IMPS_DAILY_LIMIT, MAX_IMPS_PER_TX, TransferError, exec
 
 router = APIRouter()
 
-from utils import check_mpin_with_lockout, get_current_user
+from utils import check_mpin_with_lockout, get_current_user, is_mpin_locked, reset_face_failures
+
+
+@router.get("/api/payments/approval-requirements")
+async def get_payment_approval_requirements(
+    amount: float,
+    session: Session = Depends(get_db_session),
+    current_user: str = Depends(get_current_user),
+):
+    if not math.isfinite(amount) or amount <= 0:
+        raise HTTPException(status_code=400, detail="Transfer amount must be positive.")
+
+    eval_info = payment_auth.evaluate_approval(session, current_user, amount)
+    return {
+        "required": eval_info["required"],
+        "reason": eval_info["reason"],
+        "rolling_total": eval_info["rolling_total"],
+        "face_only_max": eval_info["face_only_max"],
+        "face_only_cap": eval_info["face_only_cap"],
+        "face_only_remaining": eval_info["face_only_remaining"],
+    }
+
 
 @router.post("/api/payments/transfer")
 async def direct_transfer_endpoint(
@@ -17,6 +41,7 @@ async def direct_transfer_endpoint(
     session: Session = Depends(get_db_session),
     current_user: str = Depends(get_current_user)
 ):
+    start_time = time.perf_counter()
     sender_username = request.username.lower().strip()
     if sender_username != current_user:
         raise HTTPException(status_code=403, detail="Forbidden: You can only transfer money from your own authenticated account.")
@@ -63,8 +88,132 @@ async def direct_transfer_endpoint(
         sender.mpin = hashed
         session.add(sender)
         session.commit()
-        
-    check_mpin_with_lockout(session, sender, request.mpin, on_success_callback=save_mpin_hash)
+
+    rolling_total = payment_auth.compute_face_only_rolling_total(session, sender_username)
+    required = payment_auth.required_approval(session, sender_username, request.amount)
+
+    identity_result = "n/a"
+    liveness_result = "n/a"
+    best_similarity = None
+    liveness_score = None
+
+    if request.frames is not None:
+        method_used = required
+        if required == "face+mpin":
+            if not request.mpin or not request.mpin.strip():
+                payment_auth.log_payment_approval(
+                    username=sender_username,
+                    amount=request.amount,
+                    channel="web",
+                    required=required,
+                    method_used=method_used,
+                    identity_result="skipped",
+                    liveness_result="skipped",
+                    best_similarity=None,
+                    liveness_score=None,
+                    rolling_total=rolling_total,
+                    outcome="mpin_missing",
+                    elapsed_ms=(time.perf_counter() - start_time) * 1000.0,
+                )
+                raise HTTPException(status_code=400, detail="MPIN required for this transfer.")
+            locked_mpin, secs_mpin = is_mpin_locked(sender)
+            if locked_mpin:
+                mins_mpin = max(1, math.ceil(secs_mpin / 60))
+                payment_auth.log_payment_approval(
+                    username=sender_username,
+                    amount=request.amount,
+                    channel="web",
+                    required=required,
+                    method_used=method_used,
+                    identity_result="skipped",
+                    liveness_result="skipped",
+                    best_similarity=None,
+                    liveness_score=None,
+                    rolling_total=rolling_total,
+                    outcome="mpin_locked",
+                    elapsed_ms=(time.perf_counter() - start_time) * 1000.0,
+                )
+                raise HTTPException(
+                    status_code=423,
+                    detail=f"Transfers are temporarily locked. Try again in {mins_mpin} minutes.",
+                )
+
+        face_res = await payment_auth.verify_payment_face_frames(
+            session,
+            sender,
+            request.frames,
+            amount=request.amount,
+            channel="web",
+            required=required,
+            method_used=method_used,
+            rolling_total=rolling_total,
+            start_time=start_time,
+        )
+        identity_result = "pass" if face_res.identity_passed else "fail"
+        liveness_result = "pass" if face_res.liveness_passed else "fail"
+        best_similarity = face_res.best_similarity
+        liveness_score = face_res.liveness_score
+        reset_face_failures(session, sender_username)
+
+        if required == "face+mpin":
+            try:
+                check_mpin_with_lockout(session, sender, request.mpin, on_success_callback=save_mpin_hash)
+            except HTTPException as exc:
+                payment_auth.log_payment_approval(
+                    username=sender_username,
+                    amount=request.amount,
+                    channel="web",
+                    required=required,
+                    method_used=method_used,
+                    identity_result=identity_result,
+                    liveness_result=liveness_result,
+                    best_similarity=best_similarity,
+                    liveness_score=liveness_score,
+                    rolling_total=rolling_total,
+                    outcome="mpin_locked" if exc.status_code == 423 else "incorrect_mpin",
+                    elapsed_ms=(time.perf_counter() - start_time) * 1000.0,
+                )
+                raise
+
+        auth_method = required
+    else:
+        method_used = "mpin"
+        if not request.mpin or not request.mpin.strip():
+            payment_auth.log_payment_approval(
+                username=sender_username,
+                amount=request.amount,
+                channel="web",
+                required=required,
+                method_used=method_used,
+                identity_result=identity_result,
+                liveness_result=liveness_result,
+                best_similarity=None,
+                liveness_score=None,
+                rolling_total=rolling_total,
+                outcome="mpin_missing",
+                elapsed_ms=(time.perf_counter() - start_time) * 1000.0,
+            )
+            raise HTTPException(status_code=400, detail="MPIN required for this transfer.")
+
+        try:
+            check_mpin_with_lockout(session, sender, request.mpin, on_success_callback=save_mpin_hash)
+        except HTTPException as exc:
+            payment_auth.log_payment_approval(
+                username=sender_username,
+                amount=request.amount,
+                channel="web",
+                required=required,
+                method_used=method_used,
+                identity_result=identity_result,
+                liveness_result=liveness_result,
+                best_similarity=None,
+                liveness_score=None,
+                rolling_total=rolling_total,
+                outcome="mpin_locked" if exc.status_code == 423 else "incorrect_mpin",
+                elapsed_ms=(time.perf_counter() - start_time) * 1000.0,
+            )
+            raise
+        auth_method = "mpin"
 
     try:
         result = execute_transfer(
@@ -74,9 +223,39 @@ async def direct_transfer_endpoint(
             amount=request.amount,
             source_account=request.source_account,
             channel="web",
+            auth_method=auth_method,
         )
     except TransferError as e:
+        payment_auth.log_payment_approval(
+            username=sender_username,
+            amount=request.amount,
+            channel="web",
+            required=required,
+            method_used=method_used,
+            identity_result=identity_result,
+            liveness_result=liveness_result,
+            best_similarity=best_similarity,
+            liveness_score=liveness_score,
+            rolling_total=rolling_total,
+            outcome="transfer_error",
+            elapsed_ms=(time.perf_counter() - start_time) * 1000.0,
+        )
         raise HTTPException(status_code=400, detail=str(e))
+
+    payment_auth.log_payment_approval(
+        username=sender_username,
+        amount=request.amount,
+        channel="web",
+        required=required,
+        method_used=method_used,
+        identity_result=identity_result,
+        liveness_result=liveness_result,
+        best_similarity=best_similarity,
+        liveness_score=liveness_score,
+        rolling_total=rolling_total,
+        outcome="approved",
+        elapsed_ms=(time.perf_counter() - start_time) * 1000.0,
+    )
 
     return {
         "success": True,

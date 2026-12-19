@@ -57,7 +57,7 @@ def test_concurrent_transfers_prevent_double_spend_20_runs():
             session.commit()
 
         results, errors = _run_concurrent_pair(
-            lambda s: execute_transfer(s, "alice", "bob", 800.0, "savings", "web")
+            lambda s: execute_transfer(s, "alice", "bob", 800.0, "savings", "web", auth_method="mpin")
         )
 
         assert len(results) == 1, f"Iteration {iteration}: expected 1 success, got {results} (errors={errors})"
@@ -118,7 +118,7 @@ def test_concurrent_voice_daily_cap_race():
         session.commit()
 
     results, errors = _run_concurrent_pair(
-        lambda s: execute_transfer(s, "alice", "bob", 800.0, "savings", "voice")
+        lambda s: execute_transfer(s, "alice", "bob", 800.0, "savings", "voice", auth_method="mpin")
     )
 
     assert len(results) == 1, f"Expected 1 success, got {results} (errors={errors})"
@@ -144,7 +144,7 @@ def test_rollback_when_recipient_credit_fails(monkeypatch):
 
     with Session(engine) as session:
         with pytest.raises(RuntimeError, match="Simulated database failure"):
-            execute_transfer(session, "alice", "bob", 250.0, "savings", "web")
+            execute_transfer(session, "alice", "bob", 250.0, "savings", "web", auth_method="mpin")
 
     with Session(engine) as session:
         alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
@@ -231,7 +231,7 @@ def test_bidirectional_concurrent_transfers_no_deadlock_20_runs():
             with Session(engine) as s:
                 barrier.wait(timeout=10)
                 try:
-                    res = execute_transfer(s, sender_u, recip_u, amt, "savings", "web")
+                    res = execute_transfer(s, sender_u, recip_u, amt, "savings", "web", auth_method="mpin")
                     with lock:
                         results.append(res)
                 except Exception as exc:

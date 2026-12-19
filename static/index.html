@@ -12,7 +12,7 @@
         rel="stylesheet">
     <!-- FontAwesome for beautiful icons -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-    <link rel="stylesheet" href="style.css?v=1.0.1">
+    <link rel="stylesheet" href="style.css?v=1.0.3">
 </head>
 
 <body>
@@ -404,12 +404,13 @@
                                 <input type="number" id="payment-amount" placeholder="0.00" min="0.01" step="0.01"
                                     required>
                             </div>
-                            <div class="input-group">
+                            <div class="input-group hidden" id="payment-mpin-group">
                                 <label for="payment-mpin"><i class="fa-solid fa-lock"></i> 4-Digit MPIN</label>
                                 <input type="password" id="payment-mpin" placeholder="••••" maxlength="4"
-                                    pattern="\d{4}" required autocomplete="new-password">
+                                    pattern="\d{4}" autocomplete="new-password">
                             </div>
-                            <button type="submit" class="auth-submit-btn">
+                            <div id="payment-form-status" class="face-login-status hidden"></div>
+                            <button type="submit" id="payment-submit-btn" class="auth-submit-btn">
                                 <i class="fa-solid fa-paper-plane"></i> Send Payment
                             </button>
                         </form>
@@ -1105,6 +1106,44 @@
         </div>
     </div>
 
+    <!-- Shared Payment Face Approval Modal (hidden by default) -->
+    <div id="payment-face-modal" class="modal-overlay hidden">
+        <div class="modal-content glass animate-scale-in payment-face-modal-card">
+            <div class="modal-header">
+                <h3><i class="fa-solid fa-shield-halved"></i> <span id="payment-modal-title">Approve Payment</span></h3>
+                <button type="button" class="close-modal-btn" id="close-payment-face-modal">&times;</button>
+            </div>
+            <div class="modal-body payment-face-modal-body">
+                <div id="payment-modal-summary" class="payment-modal-summary"></div>
+                <div id="payment-modal-reason" class="payment-modal-reason hidden"></div>
+                <div class="face-camera-wrapper">
+                    <div class="face-camera-container" id="payment-face-camera-container" style="display: none;">
+                        <video id="payment-face-video" autoplay playsinline class="webcam-preview"></video>
+                        <canvas id="payment-face-canvas" width="640" height="480" style="display: none;"></canvas>
+                        <div class="face-scanner-line"></div>
+                    </div>
+                </div>
+                <div id="payment-face-status" class="face-login-status"></div>
+                <div class="input-group hidden" id="payment-face-mpin-group">
+                    <label for="payment-face-mpin-input" id="lbl-payment-face-mpin"><i class="fa-solid fa-lock"></i> 4-Digit MPIN</label>
+                    <input type="password" id="payment-face-mpin-input" placeholder="••••" maxlength="4" pattern="\d{4}" autocomplete="one-time-code">
+                </div>
+                <div class="payment-modal-fallback-row">
+                    <button type="button" class="text-link-btn" id="payment-face-mpin-fallback-btn">Use MPIN instead</button>
+                </div>
+            </div>
+            <div class="modal-footer payment-modal-footer">
+                <button type="button" class="btn-cancel" id="payment-face-cancel-btn">Cancel</button>
+                <button type="button" class="action-btn hidden" id="payment-face-try-again-btn">
+                    <i class="fa-solid fa-rotate-right"></i> Try again
+                </button>
+                <button type="button" class="btn-download" id="payment-face-approve-btn">
+                    <i class="fa-solid fa-check"></i> Approve
+                </button>
+            </div>
+        </div>
+    </div>
+
     <!-- Hidden form for native browser PDF download -->
     <form id="pdf-download-form" action="/api/download-pdf" method="POST" style="display:none;">
         <input type="hidden" name="data" id="pdf-form-data">
@@ -1122,7 +1161,7 @@
     </button>
 
     <!-- Script loading -->
-    <script src="app.js?v=1.0.9"></script>
+    <script src="app.js?v=1.1.2"></script>
 </body>
 
 </html>

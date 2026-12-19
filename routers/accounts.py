@@ -1,4 +1,5 @@
 import logging
+import time
 from typing import Optional
 from fastapi import APIRouter, HTTPException, Depends
 from sqlmodel import Session, select
@@ -8,6 +9,7 @@ from models import UserTable, TransactionTable
 from utils import get_user_current_state, get_current_user
 
 router = APIRouter()
+_perf_logger = logging.getLogger("bankvoiceai.perf")
 
 @router.get("/api/transactions")
 async def transactions_endpoint(
@@ -18,6 +20,7 @@ async def transactions_endpoint(
     session: Session = Depends(get_db_session),
     current_user: str = Depends(get_current_user)
 ):
+    t0 = time.perf_counter()
     username = username.lower().strip()
     if username != current_user:
         raise HTTPException(status_code=403, detail="Forbidden: You can only view transactions for your own account.")
@@ -36,7 +39,7 @@ async def transactions_endpoint(
             query = query.limit(limit)
             
         txs = session.exec(query).all()
-        return [
+        rows = [
             {
                 "id": tx.id,
                 "date": tx.date,
@@ -47,6 +50,13 @@ async def transactions_endpoint(
             }
             for tx in txs
         ]
+        _perf_logger.debug(
+            "GET /api/transactions user='%s' rows=%d elapsed_ms=%.2f",
+            username,
+            len(rows),
+            (time.perf_counter() - t0) * 1000.0,
+        )
+        return rows
     except Exception:
         logging.exception("Error fetching transactions for user '%s'", username)
         raise HTTPException(status_code=500, detail="Something went wrong. Please try again.")
@@ -57,11 +67,20 @@ async def state_endpoint(
     session: Session = Depends(get_db_session),
     current_user: str = Depends(get_current_user)
 ):
+    t0 = time.perf_counter()
     username = username.lower().strip()
     if username != current_user:
         raise HTTPException(status_code=403, detail="Forbidden: You can only view account state for your own account.")
     try:
-        return get_user_current_state(username, session)
+        state = get_user_current_state(username, session)
+        _perf_logger.debug(
+            "GET /api/state user='%s' txs=%d fds=%d elapsed_ms=%.2f",
+            username,
+            len(state.get("transactions", [])),
+            len(state.get("fixed_deposits", [])),
+            (time.perf_counter() - t0) * 1000.0,
+        )
+        return state
     except HTTPException as he:
         raise he
     except Exception:

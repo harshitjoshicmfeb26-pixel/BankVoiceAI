@@ -37,6 +37,7 @@ class TransactionTable(SQLModel, table=True):
     description: str
     category: str
     channel: str = Field(default="Web")
+    auth_method: Optional[str] = Field(default=None)
 
 class FixedDepositTable(SQLModel, table=True):
     __tablename__ = "fixed_deposit"

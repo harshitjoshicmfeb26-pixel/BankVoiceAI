@@ -133,11 +133,15 @@ def init_db():
                     print(f"[DB] {msg}")
 
                 
-        # Check if 'channel' column exists in 'transaction' table, and add it if missing (migration)
+        # Check if 'channel' and 'auth_method' columns exist in 'transaction' table, and add if missing
         tx_columns = [col['name'] for col in inspector.get_columns('transaction')]
         if 'channel' not in tx_columns:
             with engine.connect() as conn:
                 conn.execute(text("ALTER TABLE transaction ADD COLUMN channel VARCHAR(255) DEFAULT 'Web'"))
+                conn.commit()
+        if 'auth_method' not in tx_columns:
+            with engine.connect() as conn:
+                conn.execute(text("ALTER TABLE transaction ADD COLUMN auth_method VARCHAR(32) DEFAULT NULL"))
                 conn.commit()
                 
         # Synchronize PostgreSQL auto-increment sequence for transactions

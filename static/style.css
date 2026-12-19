@@ -1488,6 +1488,71 @@ body {
     box-shadow: 0 6px 15px rgba(15, 41, 74, 0.25);
 }
 
+/* Payment Face Approval Modal */
+.payment-face-modal-card {
+    max-width: 440px;
+}
+
+.payment-face-modal-body {
+    gap: 0.9rem;
+}
+
+.payment-modal-summary {
+    text-align: center;
+    font-size: 1.05rem;
+    font-weight: 700;
+    color: var(--primary-blue);
+    background: #f1f5f9;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    padding: 0.65rem 0.9rem;
+}
+
+.payment-modal-reason {
+    text-align: center;
+    font-size: 0.9rem;
+    font-weight: 600;
+    color: #92400e;
+    background: #fef3c7;
+    border: 1px solid #fde68a;
+    border-radius: 8px;
+    padding: 0.5rem 0.75rem;
+    line-height: 1.35;
+}
+
+.payment-modal-fallback-row {
+    display: flex;
+    justify-content: center;
+}
+
+.text-link-btn {
+    background: none;
+    border: none;
+    color: var(--primary-blue);
+    font-size: 0.88rem;
+    font-weight: 600;
+    text-decoration: underline;
+    cursor: pointer;
+    padding: 0.2rem 0.4rem;
+}
+
+.text-link-btn:hover {
+    opacity: 0.8;
+}
+
+.payment-modal-footer {
+    padding-top: 0.8rem;
+}
+
+.btn-download:disabled,
+.btn-cancel:disabled,
+.action-btn:disabled,
+.auth-submit-btn:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+    transform: none;
+}
+
 /* Header action btn styling inside card */
 .card-header-actions {
     margin-left: auto;

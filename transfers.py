@@ -4,6 +4,7 @@ from typing import Dict
 from sqlalchemy import text
 from sqlmodel import Session, select
 
+import payment_auth
 from models import TransactionTable, UserTable
 
 MAX_IMPS_PER_TX = 200000.0
@@ -15,6 +16,7 @@ _ALLOWED_SOURCE_ACCOUNTS = {
     "savings": "savings_balance",
     "checking": "checking_balance",
 }
+ALLOWED_AUTH_METHODS = {"face", "face+mpin", "mpin"}
 
 
 class TransferError(Exception):
@@ -23,6 +25,10 @@ class TransferError(Exception):
 
 class InsufficientFundsError(TransferError):
     """Raised when the sender lacks sufficient funds in the selected account."""
+
+
+class FaceApprovalNotAllowed(TransferError):
+    """Raised when a transfer exceeds face-only limits or rolling cap."""
 
 
 def _credit_recipient(session: Session, recipient_username: str, amount: float) -> None:
@@ -42,20 +48,23 @@ def execute_transfer(
     amount: float,
     source_account: str,
     channel: str,
+    *,
+    auth_method: str,
 ) -> Dict[str, object]:
     """
     Executes a fund transfer inside a single atomic PostgreSQL transaction:
-      1. Locks sender row with SELECT ... FOR UPDATE.
-      2. Re-checks per-tx and daily limits for the channel under the lock.
+      1. Locks sender and recipient rows with SELECT ... FOR UPDATE.
+      2. Re-checks per-tx and daily limits (and face-only rolling cap if auth_method=='face') under the lock.
       3. Debits sender with a conditional UPDATE ... WHERE balance >= amount RETURNING.
       4. Credits recipient's savings_balance.
-      5. Inserts debit and credit TransactionTable rows.
+      5. Inserts debit and credit TransactionTable rows (writing auth_method on sender's debit row).
       6. Commits once, or rolls back completely on any error.
     """
     sender_clean = (sender_username or "").lower().strip()
     recipient_clean = (recipient_username or "").lower().strip()
     source = (source_account or "").lower().strip()
     channel_norm = (channel or "web").lower().strip()
+    auth_method_norm = (auth_method or "").lower().strip()
 
     if sender_clean == recipient_clean:
         raise TransferError("Cannot transfer money to yourself.")
@@ -63,6 +72,8 @@ def execute_transfer(
         raise TransferError("Transfer amount must be positive.")
     if source not in _ALLOWED_SOURCE_ACCOUNTS:
         raise TransferError("Invalid source account. Choose savings or checking.")
+    if auth_method_norm not in ALLOWED_AUTH_METHODS:
+        raise TransferError("Invalid authorization method.")
 
     try:
         # 1. Lock both sender and recipient rows in deterministic sorted username order
@@ -126,6 +137,14 @@ def execute_transfer(
                     f"Remaining daily allowance: ₹{remaining:,.2f}."
                 )
 
+        # 2b. Re-check face-only limits and 24h rolling cap under the sender lock
+        if auth_method_norm == "face":
+            if amount > float(payment_auth.FACE_ONLY_MAX_PER_TX):
+                raise FaceApprovalNotAllowed("MPIN required for this transfer.")
+            face_rolling_total = payment_auth.compute_face_only_rolling_total(session, sender_clean)
+            if face_rolling_total + amount > float(payment_auth.FACE_ONLY_ROLLING_CAP):
+                raise FaceApprovalNotAllowed("MPIN required for this transfer.")
+
         # 3. Conditional atomic debit (whitelisted column literals only)
         if source == "savings":
             debit_stmt = text(
@@ -167,6 +186,7 @@ def execute_transfer(
                 description=f"Transfer to {recipient.name} (via Voice)",
                 category="Transfers",
                 channel="Voice",
+                auth_method=auth_method_norm,
             )
             recipient_tx = TransactionTable(
                 username=recipient_clean,
@@ -185,6 +205,7 @@ def execute_transfer(
                 type="debit",
                 amount=amount,
                 date=now_str,
+                auth_method=auth_method_norm,
             )
             recipient_tx = TransactionTable(
                 username=recipient_clean,
