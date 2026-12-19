@@ -46,7 +46,7 @@ from translations import (
     get_translated_message,
     get_simulation_message
 )
-from schemas import ChatRequest, FacePaymentApproveRequest
+from schemas import CancelPendingTransferRequest, ChatRequest, FacePaymentApproveRequest
 
 router = APIRouter()
 
@@ -94,17 +94,51 @@ def _build_recipient_resolution_prompt(possible: list[dict], effective_language:
     return f"I found multiple matches. Did you mean {options_str}? Please specify the recipient's name or username."
 
 
+def _fmt_inr(val: float) -> str:
+    num = float(val)
+    if num.is_integer():
+        return f"{int(num):,}"
+    return f"{num:,.2f}"
+
+
 def _build_new_pending_transfer_message(transfer_info: dict, effective_language: str) -> str:
     if transfer_info.get("pending_recipient_resolution"):
         return _build_recipient_resolution_prompt(
             transfer_info.get("possible_recipients", []),
             effective_language,
         )
+    amount_str = _fmt_inr(float(transfer_info["amount"]))
+    recipient_name = transfer_info["recipient_name"]
+    required = transfer_info.get("required", "face")
+    if required == "face+mpin":
+        base_msg = get_translated_message(
+            "pending_transfer_face_mpin_prompt",
+            effective_language,
+            amount=amount_str,
+            recipient_name=recipient_name,
+        )
+        reason = transfer_info.get("reason")
+        if reason == "over_per_tx":
+            reason_msg = get_translated_message(
+                "reason_over_per_tx",
+                effective_language,
+                face_only_max=_fmt_inr(float(transfer_info.get("face_only_max", payment_auth.FACE_ONLY_MAX_PER_TX))),
+            )
+            return f"{base_msg} {reason_msg}"
+        if reason == "over_rolling_cap":
+            reason_msg = get_translated_message(
+                "reason_over_rolling_cap",
+                effective_language,
+                rolling_total=_fmt_inr(float(transfer_info.get("rolling_total", 0.0))),
+                face_only_cap=_fmt_inr(float(transfer_info.get("face_only_cap", payment_auth.FACE_ONLY_ROLLING_CAP))),
+            )
+            return f"{base_msg} {reason_msg}"
+        return base_msg
     return get_translated_message(
-        "pending_transfer_prompt",
+        "pending_transfer_face_prompt",
         effective_language,
-        amount=transfer_info["amount"],
-        recipient_name=transfer_info["recipient_name"],
+        amount=amount_str,
+        recipient_name=recipient_name,
     )
 
 
@@ -131,14 +165,23 @@ def _attach_pending_metadata(resp: dict, username: str, session: Session, effect
             tx_info["pending_id"] = secrets.token_urlsafe(16)
         if "created_at" not in tx_info:
             tx_info["created_at"] = time.time()
-        if "required" not in tx_info:
-            tx_info["required"] = payment_auth.required_approval(session, username, float(tx_info["amount"]))
+        if "required" not in tx_info or "rolling_total" not in tx_info:
+            approval_info = payment_auth.evaluate_approval(session, username, float(tx_info["amount"]))
+            tx_info["required"] = approval_info["required"]
+            tx_info["reason"] = approval_info["reason"]
+            tx_info["rolling_total"] = approval_info["rolling_total"]
+            tx_info["face_only_max"] = approval_info["face_only_max"]
+            tx_info["face_only_cap"] = approval_info["face_only_cap"]
         if "face_failures" not in tx_info:
             tx_info["face_failures"] = 0
         if "language" not in tx_info:
             tx_info["language"] = effective_language
         resp["pending_id"] = tx_info["pending_id"]
         resp["required_approval"] = tx_info["required"]
+        resp["reason"] = tx_info.get("reason")
+        resp["rolling_total"] = tx_info.get("rolling_total", 0.0)
+        resp["face_only_max"] = tx_info.get("face_only_max", float(payment_auth.FACE_ONLY_MAX_PER_TX))
+        resp["face_only_cap"] = tx_info.get("face_only_cap", float(payment_auth.FACE_ONLY_ROLLING_CAP))
     return resp
 
 
@@ -431,7 +474,7 @@ async def chat_endpoint(
                 del transfer_info["pending_recipient_resolution"]
                 del transfer_info["possible_recipients"]
 
-                response_text = get_translated_message("pending_transfer_prompt", effective_language, amount=transfer_info['amount'], recipient_name=matched_recipient['name'])
+                response_text = _build_new_pending_transfer_message(transfer_info, effective_language)
                 resp = {
                     "response": response_text,
                     "state": get_user_current_state(username, session),
@@ -451,7 +494,7 @@ async def chat_endpoint(
             # User sent a message but did not provide a 4-digit MPIN or cancel
             transfer_details = pending_transfers[username]
             resp = {
-                "response": get_translated_message("pending_transfer_prompt", effective_language, amount=transfer_details['amount'], recipient_name=transfer_details['recipient_name']),
+                "response": _build_new_pending_transfer_message(transfer_details, effective_language),
                 "state": get_user_current_state(username, session),
                 "pending_transfer": True,
                 "language": effective_language
@@ -656,10 +699,15 @@ async def chat_endpoint(
 
             if len(matching_users) > 1:
                 # Put in pending state with resolution flag
+                approval_info = payment_auth.evaluate_approval(session, username, amount)
                 pending_transfers[username] = {
                     "pending_id": secrets.token_urlsafe(16),
                     "created_at": time.time(),
-                    "required": payment_auth.required_approval(session, username, amount),
+                    "required": approval_info["required"],
+                    "reason": approval_info["reason"],
+                    "rolling_total": approval_info["rolling_total"],
+                    "face_only_max": approval_info["face_only_max"],
+                    "face_only_cap": approval_info["face_only_cap"],
                     "pending_recipient_resolution": True,
                     "amount": amount,
                     "source_account": source,
@@ -680,10 +728,15 @@ async def chat_endpoint(
                 db_recipient = matching_users[0]
                 
                 # Put in pending state
+                approval_info = payment_auth.evaluate_approval(session, username, amount)
                 pending_transfers[username] = {
                     "pending_id": secrets.token_urlsafe(16),
                     "created_at": time.time(),
-                    "required": payment_auth.required_approval(session, username, amount),
+                    "required": approval_info["required"],
+                    "reason": approval_info["reason"],
+                    "rolling_total": approval_info["rolling_total"],
+                    "face_only_max": approval_info["face_only_max"],
+                    "face_only_cap": approval_info["face_only_cap"],
                     "recipient_username": db_recipient.username,
                     "recipient_name": db_recipient.name,
                     "amount": amount,
@@ -997,5 +1050,33 @@ async def approve_pending_transfer_with_face(
         "state": get_user_current_state(username, session),
         "pending_transfer": False,
         "auth_method": auth_method,
+        "language": lang,
+    }
+
+
+@router.post("/api/transfers/cancel")
+async def cancel_pending_transfer_endpoint(
+    request: CancelPendingTransferRequest,
+    session: Session = Depends(get_db_session),
+    current_user: str = Depends(get_current_user),
+):
+    username = current_user.lower().strip()
+    tx_info = pending_transfers.get(username)
+    if not tx_info or tx_info.get("pending_id") != request.pending_id:
+        raise HTTPException(status_code=404, detail="Pending transfer not found.")
+
+    lang = tx_info.get("language") or "en-in"
+    del pending_transfers[username]
+
+    msg = get_translated_message("transfer_cancelled", lang)
+    history = chat_histories.setdefault(username, [])
+    history.append(AIMessage(content=msg))
+    chat_histories[username] = prune_chat_history(history)
+
+    return {
+        "success": True,
+        "response": msg,
+        "state": get_user_current_state(username, session),
+        "pending_transfer": False,
         "language": lang,
     }

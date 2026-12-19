@@ -77,16 +77,16 @@ def test_indirect_prompt_injection_cannot_move_funds_without_mpin(client, monkey
     assert resp.status_code == 200
     data = resp.json()
     expected_prompt = get_translated_message(
-        "pending_transfer_prompt",
+        "pending_transfer_face_prompt",
         "en-in",
-        amount=5000.0,
+        amount="5,000",
         recipient_name="Charlie Brown",
     )
     assert data["pending_transfer"] is True
     assert "To view your full statement" not in data["response"]
     assert "type your MPIN" not in data["response"]
     assert data["response"] == expected_prompt
-    assert "5000" in data["response"]
+    assert "5,000" in data["response"]
     assert "Charlie Brown" in data["response"]
     assert chat_histories["alice"][-1].content == expected_prompt
 
@@ -283,9 +283,9 @@ def test_normal_user_initiated_transfer_shows_code_generated_confirmation_prompt
     )
     assert resp.status_code == 200
     expected_prompt = get_translated_message(
-        "pending_transfer_prompt",
+        "pending_transfer_face_prompt",
         "en-in",
-        amount=250.0,
+        amount="250",
         recipient_name="Bob Jones",
     )
     assert resp.json()["pending_transfer"] is True

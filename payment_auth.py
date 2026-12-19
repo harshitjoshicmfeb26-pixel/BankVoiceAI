@@ -64,6 +64,16 @@ PENDING_FACE_MAX_FAILURES = _load_positive_int_env(
 _MPIN_AUTH_METHODS = {"mpin", "face+mpin"}
 
 
+class PaymentFaceError(Exception):
+    """HTTP error carrying an explicit machine-readable face failure code alongside detail."""
+
+    def __init__(self, status_code: int, detail: str, code: str) -> None:
+        self.status_code = status_code
+        self.detail = detail
+        self.code = code
+        super().__init__(detail)
+
+
 def compute_face_only_rolling_total(session: Session, username: str, now: Optional[datetime.datetime] = None) -> float:
     """
     Sums face-only approved debit transfers in the last 24 hours, counted only
@@ -112,17 +122,44 @@ def get_face_only_rolling_status(session: Session, username: str) -> dict:
     }
 
 
+def evaluate_approval(session: Session, username: str, amount: float) -> dict:
+    """
+    Evaluates approval requirements for a transfer:
+      - required: 'face' or 'face+mpin'
+      - reason: None | 'over_per_tx' | 'over_rolling_cap'
+      - rolling_total, face_only_max, face_only_cap, face_only_remaining
+    """
+    rolling_total = compute_face_only_rolling_total(session, username)
+    face_only_max = float(FACE_ONLY_MAX_PER_TX)
+    face_only_cap = float(FACE_ONLY_ROLLING_CAP)
+    remaining = round(max(0.0, face_only_cap - rolling_total), 2)
+
+    if float(amount) > face_only_max:
+        required = "face+mpin"
+        reason = "over_per_tx"
+    elif rolling_total + float(amount) > face_only_cap:
+        required = "face+mpin"
+        reason = "over_rolling_cap"
+    else:
+        required = "face"
+        reason = None
+
+    return {
+        "required": required,
+        "reason": reason,
+        "rolling_total": round(rolling_total, 2),
+        "face_only_max": face_only_max,
+        "face_only_cap": face_only_cap,
+        "face_only_remaining": remaining,
+    }
+
+
 def required_approval(session: Session, username: str, amount: float) -> str:
     """
     Returns 'face' when amount <= FACE_ONLY_MAX_PER_TX and rolling_total + amount <= FACE_ONLY_ROLLING_CAP;
     otherwise returns 'face+mpin'.
     """
-    if amount > float(FACE_ONLY_MAX_PER_TX):
-        return "face+mpin"
-    rolling_total = compute_face_only_rolling_total(session, username)
-    if rolling_total + float(amount) > float(FACE_ONLY_ROLLING_CAP):
-        return "face+mpin"
-    return "face"
+    return evaluate_approval(session, username, amount)["required"]
 
 
 def log_payment_approval(
@@ -230,7 +267,7 @@ async def verify_payment_face_frames(
         raise HTTPException(status_code=400, detail="Image too dark. Please add light and try again.")
     if res.reason == "no_current_embedding":
         _log_fail("not_enrolled", "skipped", "no_current_embedding")
-        raise HTTPException(status_code=401, detail="Face verification failed.")
+        raise PaymentFaceError(403, "Face not verified. Please enrol your face scan in Settings.", "face_not_verified")
     if res.reason in {"model_unavailable", "model_error"}:
         _log_fail("error", "error", res.reason)
         raise HTTPException(status_code=503, detail="Face login is temporarily unavailable.")
@@ -241,7 +278,7 @@ async def verify_payment_face_frames(
     if res.reason == "liveness_failed":
         id_str = "pass" if res.identity_passed else "fail"
         _log_fail(id_str, "fail", "liveness_failed")
-        raise HTTPException(status_code=401, detail="Face not verified. Please look directly at the camera.")
+        raise PaymentFaceError(403, "Face not verified. Please look directly at the camera.", "face_not_verified")
 
     if res.reason in {"no_face_detected", "identity_mismatch"} or not res.identity_passed:
         live_str = "pass" if res.liveness_passed else ("skipped" if res.reason == "no_face_detected" else "fail")
@@ -258,6 +295,8 @@ async def verify_payment_face_frames(
         if pending_info is not None and pending_info["face_failures"] >= PENDING_FACE_MAX_FAILURES:
             raise HTTPException(status_code=409, detail="Please confirm with your MPIN instead.")
 
-        raise HTTPException(status_code=401, detail="Face not recognised.")
+        if res.reason == "no_face_detected":
+            raise PaymentFaceError(403, "No face detected. Please look directly at the camera.", "no_face")
+        raise PaymentFaceError(403, "Face not recognised.", "face_not_recognised")
 
     return res

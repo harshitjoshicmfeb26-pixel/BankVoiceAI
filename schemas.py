@@ -55,6 +55,10 @@ class FacePaymentApproveRequest(BaseModel):
     frames: list[str] = Field(..., min_length=1, max_length=5)
     mpin: Optional[str] = None
 
+
+class CancelPendingTransferRequest(BaseModel):
+    pending_id: str
+
 class ResetVoiceRequest(BaseModel):
     username: str
     security_answer: str

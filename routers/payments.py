@@ -24,12 +24,14 @@ async def get_payment_approval_requirements(
     if not math.isfinite(amount) or amount <= 0:
         raise HTTPException(status_code=400, detail="Transfer amount must be positive.")
 
-    status = payment_auth.get_face_only_rolling_status(session, current_user)
-    required = payment_auth.required_approval(session, current_user, amount)
+    eval_info = payment_auth.evaluate_approval(session, current_user, amount)
     return {
-        "required": required,
-        "face_only_max": status["face_only_max"],
-        "face_only_remaining": status["face_only_remaining"],
+        "required": eval_info["required"],
+        "reason": eval_info["reason"],
+        "rolling_total": eval_info["rolling_total"],
+        "face_only_max": eval_info["face_only_max"],
+        "face_only_cap": eval_info["face_only_cap"],
+        "face_only_remaining": eval_info["face_only_remaining"],
     }
 
 

@@ -46,6 +46,31 @@ def get_translated_message(key: str, lang: str, **kwargs) -> str:
             "en-in": "This transfer request expired. Please ask again.",
             "hi-in": "यह स्थानांतरण अनुरोध समाप्त हो गया है। कृपया फिर से अनुरोध करें।",
             "mr-in": "ही हस्तांतरण विनंती कालबाह्य झाली आहे. कृपया पुन्हा विनंती करा."
+        },
+        "transfer_cancelled": {
+            "en-in": "Transfer cancelled.",
+            "hi-in": "स्थानांतरण रद्द कर दिया गया।",
+            "mr-in": "हस्तांतरण रद्द केले."
+        },
+        "pending_transfer_face_prompt": {
+            "en-in": "Sending Rs {amount} to {recipient_name}. Look at the camera to approve, or say cancel.",
+            "hi-in": "{recipient_name} को Rs {amount} भेज रहे हैं। स्वीकृत करने के लिए कैमरे की ओर देखें, या रद्द करने के लिए cancel कहें।",
+            "mr-in": "{recipient_name} यांना Rs {amount} पाठवत आहोत. मंजूर करण्यासाठी कॅमेऱ्याकडे पहा, किंवा रद्द करण्यासाठी cancel म्हणा."
+        },
+        "pending_transfer_face_mpin_prompt": {
+            "en-in": "Sending Rs {amount} to {recipient_name}. Enter your MPIN and look at the camera to approve, or say cancel.",
+            "hi-in": "{recipient_name} को Rs {amount} भेज रहे हैं। स्वीकृत करने के लिए अपना MPIN दर्ज करें और कैमरे की ओर देखें, या रद्द करने के लिए cancel कहें।",
+            "mr-in": "{recipient_name} यांना Rs {amount} पाठवत आहोत. मंजूर करण्यासाठी तुमचा MPIN टाका आणि कॅमेऱ्याकडे पहा, किंवा रद्द करण्यासाठी cancel म्हणा."
+        },
+        "reason_over_per_tx": {
+            "en-in": "MPIN needed for payments above Rs {face_only_max}.",
+            "hi-in": "Rs {face_only_max} से अधिक के भुगतान के लिए MPIN आवश्यक है।",
+            "mr-in": "Rs {face_only_max} पेक्षा जास्त रकमेच्या पेमेंटसाठी MPIN आवश्यक आहे."
+        },
+        "reason_over_rolling_cap": {
+            "en-in": "MPIN needed: you have used Rs {rolling_total} of your Rs {face_only_cap} face-only limit in the last 24 hours.",
+            "hi-in": "MPIN आवश्यक है: आपने पिछले 24 घंटों में अपनी Rs {face_only_cap} की फेस-ओनली सीमा में से Rs {rolling_total} का उपयोग किया है।",
+            "mr-in": "MPIN आवश्यक आहे: तुम्ही गेल्या 24 तासांत तुमच्या Rs {face_only_cap} च्या फेस-ओनली मर्यादेपैकी Rs {rolling_total} वापरले आहेत."
         }
     }
     

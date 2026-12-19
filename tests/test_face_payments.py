@@ -191,7 +191,14 @@ def test_rolling_cap_and_mpin_reset_and_approval_requirements_endpoint(client, m
         headers={"Authorization": f"Bearer {token}"},
     )
     assert req0.status_code == 200
-    assert req0.json() == {"required": "face", "face_only_max": 5000.0, "face_only_remaining": 10000.0}
+    assert req0.json() == {
+        "required": "face",
+        "reason": None,
+        "rolling_total": 0.0,
+        "face_only_max": 5000.0,
+        "face_only_cap": 10000.0,
+        "face_only_remaining": 10000.0,
+    }
 
     # 4000 + 4000 via face-only succeed
     for _ in range(2):
@@ -220,8 +227,22 @@ def test_rolling_cap_and_mpin_reset_and_approval_requirements_endpoint(client, m
         params={"amount": 3000},
         headers={"Authorization": f"Bearer {token}"},
     )
-    assert req_2k.json() == {"required": "face", "face_only_max": 5000.0, "face_only_remaining": 2000.0}
-    assert req_3k.json() == {"required": "face+mpin", "face_only_max": 5000.0, "face_only_remaining": 2000.0}
+    assert req_2k.json() == {
+        "required": "face",
+        "reason": None,
+        "rolling_total": 8000.0,
+        "face_only_max": 5000.0,
+        "face_only_cap": 10000.0,
+        "face_only_remaining": 2000.0,
+    }
+    assert req_3k.json() == {
+        "required": "face+mpin",
+        "reason": "over_rolling_cap",
+        "rolling_total": 8000.0,
+        "face_only_max": 5000.0,
+        "face_only_cap": 10000.0,
+        "face_only_remaining": 2000.0,
+    }
 
     # Attempting 3000 with face only fails (400 MPIN required)
     need_mpin = client.post(
@@ -258,7 +279,14 @@ def test_rolling_cap_and_mpin_reset_and_approval_requirements_endpoint(client, m
         params={"amount": 5000},
         headers={"Authorization": f"Bearer {token}"},
     )
-    assert req_after_reset.json() == {"required": "face", "face_only_max": 5000.0, "face_only_remaining": 10000.0}
+    assert req_after_reset.json() == {
+        "required": "face",
+        "reason": None,
+        "rolling_total": 0.0,
+        "face_only_max": 5000.0,
+        "face_only_cap": 10000.0,
+        "face_only_remaining": 10000.0,
+    }
 
 
 def test_execute_transfer_enforces_face_limits_and_concurrent_cap_atomically():
@@ -409,7 +437,7 @@ def test_liveness_vs_identity_failures_and_3rd_failure_409_keeps_typed_mpin_work
     pending = _create_pending_via_chat(client, token, 700)
     pid = pending["pending_id"]
 
-    # 1. Liveness failure -> 401 guidance, does NOT increment global failed_face_attempts or pending face_failures
+    # 1. Liveness failure -> 403 guidance (not 401 so client stays logged in), does NOT increment lockout
     _stub_verifier(monkeypatch, identity_passed=True, liveness_passed=False, reason="liveness_failed")
     for _ in range(4):
         live_fail = client.post(
@@ -417,15 +445,18 @@ def test_liveness_vs_identity_failures_and_3rd_failure_409_keeps_typed_mpin_work
             headers={"Authorization": f"Bearer {token}"},
             json={"pending_id": pid, "frames": [frame]},
         )
-        assert live_fail.status_code == 401
-        assert live_fail.json()["detail"] == "Face not verified. Please look directly at the camera."
+        assert live_fail.status_code == 403
+        assert live_fail.json() == {
+            "detail": "Face not verified. Please look directly at the camera.",
+            "code": "face_not_verified",
+        }
 
     with Session(engine) as session:
         alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
         assert alice.failed_face_attempts == 0
     assert assistant.pending_transfers["alice"]["face_failures"] == 0
 
-    # 2. Identity failures count globally and per-pending; 1st and 2nd -> 401, 3rd -> 409 and keeps pending
+    # 2. Identity failures count globally and per-pending; 1st and 2nd -> 403, 3rd -> 409 and keeps pending
     _stub_verifier(monkeypatch, identity_passed=False, liveness_passed=True, reason="identity_mismatch")
     for attempt in (1, 2):
         r = client.post(
@@ -433,9 +464,19 @@ def test_liveness_vs_identity_failures_and_3rd_failure_409_keeps_typed_mpin_work
             headers={"Authorization": f"Bearer {token}"},
             json={"pending_id": pid, "frames": [frame]},
         )
-        assert r.status_code == 401
-        assert r.json()["detail"] == "Face not recognised."
+        assert r.status_code == 403
+        assert r.json() == {
+            "detail": "Face not recognised.",
+            "code": "face_not_recognised",
+        }
         assert assistant.pending_transfers["alice"]["face_failures"] == attempt
+
+    # Same JWT still works cleanly after 403 payment face failures
+    assert client.get(
+        "/api/state",
+        params={"username": "alice"},
+        headers={"Authorization": f"Bearer {token}"},
+    ).status_code == 200
 
     third = client.post(
         "/api/transfers/approve-face",
@@ -563,3 +604,141 @@ def test_payment_auth_constants_and_shared_verifier_no_side_effects(monkeypatch)
         assert "total_ms" in res.timings
         refreshed = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
         assert refreshed.failed_face_attempts == 0
+
+
+def test_quick_transfer_face_failures_return_403_and_keep_jwt_valid(client, monkeypatch):
+    _set_user_balance("alice", 10000.0)
+    token = _login_user(client)
+    frame = _make_dummy_frame()
+
+    cases = [
+        (True, False, "liveness_failed", "face_not_verified", "Face not verified. Please look directly at the camera."),
+        (False, False, "no_face_detected", "no_face", "No face detected. Please look directly at the camera."),
+        (False, True, "identity_mismatch", "face_not_recognised", "Face not recognised."),
+    ]
+    for identity_ok, liveness_ok, reason, expected_code, expected_detail in cases:
+        _stub_verifier(monkeypatch, identity_passed=identity_ok, liveness_passed=liveness_ok, reason=reason)
+        r = client.post(
+            "/api/payments/transfer",
+            headers={"Authorization": f"Bearer {token}"},
+            json={
+                "username": "alice",
+                "recipient_username": "bob",
+                "amount": 500,
+                "source_account": "savings",
+                "frames": [frame],
+            },
+        )
+        assert r.status_code == 403
+        assert r.json() == {"detail": expected_detail, "code": expected_code}
+        assert client.get(
+            "/api/state",
+            params={"username": "alice"},
+            headers={"Authorization": f"Bearer {token}"},
+        ).status_code == 200
+
+
+def test_pending_prompts_reason_and_cancel_endpoint(client, monkeypatch):
+    monkeypatch.setattr(chat_router, "client", None)
+    _set_user_balance("alice", 30000.0)
+    token = _login_user(client)
+
+    # 1. Face-only prompt + metadata
+    chat_face = client.post(
+        "/api/chat",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"username": "alice", "message": "send 400 to bob", "language": "en-IN"},
+    )
+    assert chat_face.status_code == 200
+    body_face = chat_face.json()
+    assert body_face["pending_transfer"] is True
+    assert body_face["required_approval"] == "face"
+    assert body_face["reason"] is None
+    assert body_face["rolling_total"] == 0.0
+    assert body_face["face_only_max"] == 5000.0
+    assert body_face["face_only_cap"] == 10000.0
+    assert body_face["response"] == "Sending Rs 400 to Bob Jones. Look at the camera to approve, or say cancel."
+
+    # 2. Cancel endpoint deletes pending transfer, appends to chat history, and prevents stale approve-face
+    pid = body_face["pending_id"]
+    wrong_cancel = client.post(
+        "/api/transfers/cancel",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"pending_id": "wrong-id"},
+    )
+    assert wrong_cancel.status_code == 404
+
+    ok_cancel = client.post(
+        "/api/transfers/cancel",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"pending_id": pid},
+    )
+    assert ok_cancel.status_code == 200
+    assert ok_cancel.json()["success"] is True
+    assert ok_cancel.json()["response"] == "Transfer cancelled."
+    assert "alice" not in assistant.pending_transfers
+    assert assistant.chat_histories["alice"][-1].content == "Transfer cancelled."
+
+    after_cancel = client.post(
+        "/api/transfers/approve-face",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"pending_id": pid, "frames": [_make_dummy_frame()]},
+    )
+    assert after_cancel.status_code == 404
+
+    # 3. Over per-tx limit -> face+mpin prompt includes MPIN + over_per_tx reason
+    chat_over = client.post(
+        "/api/chat",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"username": "alice", "message": "send 6000 to bob", "language": "en-IN"},
+    )
+    body_over = chat_over.json()
+    assert body_over["required_approval"] == "face+mpin"
+    assert body_over["reason"] == "over_per_tx"
+    assert (
+        body_over["response"]
+        == "Sending Rs 6,000 to Bob Jones. Enter your MPIN and look at the camera to approve, or say cancel. "
+        "MPIN needed for payments above Rs 5,000."
+    )
+    client.post(
+        "/api/transfers/cancel",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"pending_id": body_over["pending_id"]},
+    )
+
+    # 4. Over rolling cap -> face+mpin prompt includes rolling total explanation (and Hindi/Marathi support)
+    with Session(engine) as session:
+        execute_transfer(session, "alice", "bob", 4000.0, "savings", "web", auth_method="face")
+        execute_transfer(session, "alice", "bob", 4000.0, "savings", "web", auth_method="face")
+
+    chat_cap = client.post(
+        "/api/chat",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"username": "alice", "message": "send 3000 to bob", "language": "en-IN"},
+    )
+    body_cap = chat_cap.json()
+    assert body_cap["required_approval"] == "face+mpin"
+    assert body_cap["reason"] == "over_rolling_cap"
+    assert body_cap["rolling_total"] == 8000.0
+    assert (
+        "MPIN needed: you have used Rs 8,000 of your Rs 10,000 face-only limit in the last 24 hours."
+        in body_cap["response"]
+    )
+    client.post(
+        "/api/transfers/cancel",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"pending_id": body_cap["pending_id"]},
+    )
+
+    chat_hi = client.post(
+        "/api/chat",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"username": "alice", "message": "send 400 to bob", "language": "hi-IN"},
+    )
+    assert "400" in chat_hi.json()["response"] and "Bob Jones" in chat_hi.json()["response"]
+    assert "रद्द" in chat_hi.json()["response"]
+    client.post(
+        "/api/transfers/cancel",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"pending_id": chat_hi.json()["pending_id"]},
+    )

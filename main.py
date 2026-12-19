@@ -2,11 +2,13 @@ import logging
 import os
 
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 
 from database import init_db
+from payment_auth import PaymentFaceError
 from routers import router
 
 logging.basicConfig(
@@ -23,6 +25,14 @@ async def lifespan(app: FastAPI):
 
 # FastAPI initialization
 app = FastAPI(title="Voice Banking Assistant API", lifespan=lifespan)
+
+
+@app.exception_handler(PaymentFaceError)
+async def payment_face_error_handler(request, exc: PaymentFaceError):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": exc.detail, "code": exc.code},
+    )
 
 CONTENT_SECURITY_POLICY = (
     "default-src 'self'; "
