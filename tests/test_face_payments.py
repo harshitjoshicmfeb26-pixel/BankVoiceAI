@@ -16,6 +16,7 @@ import routers.chat as chat_router
 from database import engine
 from face_verification import FaceVerificationResult
 from models import TransactionTable, UserTable
+from state_store import get_state_store
 from transfers import FaceApprovalNotAllowed, TransferError, execute_transfer
 
 
@@ -99,7 +100,7 @@ def test_face_only_success_at_5000_and_requires_mpin_at_5001(client, monkeypatch
     ok = client.post(
         "/api/transfers/approve-face",
         headers={"Authorization": f"Bearer {token}"},
-        json={"pending_id": pending_5000["pending_id"], "frames": [frame]},
+        json={"pending_id": pending_5000["pending_id"], "frames": [frame], "confirmed": True},
     )
     assert ok.status_code == 200
     body = ok.json()
@@ -131,7 +132,7 @@ def test_face_only_success_at_5000_and_requires_mpin_at_5001(client, monkeypatch
     no_mpin = client.post(
         "/api/transfers/approve-face",
         headers={"Authorization": f"Bearer {token}"},
-        json={"pending_id": pending_5001["pending_id"], "frames": [frame]},
+        json={"pending_id": pending_5001["pending_id"], "frames": [frame], "confirmed": True},
     )
     assert no_mpin.status_code == 400
     assert no_mpin.json()["detail"] == "MPIN required for this transfer."
@@ -139,7 +140,7 @@ def test_face_only_success_at_5000_and_requires_mpin_at_5001(client, monkeypatch
     wrong_mpin = client.post(
         "/api/transfers/approve-face",
         headers={"Authorization": f"Bearer {token}"},
-        json={"pending_id": pending_5001["pending_id"], "frames": [frame], "mpin": "9999"},
+        json={"pending_id": pending_5001["pending_id"], "frames": [frame], "mpin": "9999", "confirmed": True},
     )
     assert wrong_mpin.status_code == 400
     assert wrong_mpin.json()["detail"] == "Incorrect MPIN."
@@ -147,7 +148,7 @@ def test_face_only_success_at_5000_and_requires_mpin_at_5001(client, monkeypatch
     good_5001 = client.post(
         "/api/transfers/approve-face",
         headers={"Authorization": f"Bearer {token}"},
-        json={"pending_id": pending_5001["pending_id"], "frames": [frame], "mpin": "1111"},
+        json={"pending_id": pending_5001["pending_id"], "frames": [frame], "mpin": "1111", "confirmed": True},
     )
     assert good_5001.status_code == 200
     assert good_5001.json()["auth_method"] == "face+mpin"
@@ -381,39 +382,43 @@ def test_pending_transfer_mismatch_expiry_and_single_use(client, monkeypatch):
         json={"pending_id": "wrong-id", "frames": [frame]},
     )
     assert wrong_id.status_code == 404
-    assert "alice" in assistant.pending_transfers
+    assert get_state_store().has_pending_transfer("alice")
 
     # 3. Single use -> first succeeds, second with same pending_id returns 404
     ok = client.post(
         "/api/transfers/approve-face",
         headers={"Authorization": f"Bearer {token}"},
-        json={"pending_id": pending["pending_id"], "frames": [frame]},
+        json={"pending_id": pending["pending_id"], "frames": [frame], "confirmed": True},
     )
     assert ok.status_code == 200
-    assert "alice" not in assistant.pending_transfers
+    assert not get_state_store().has_pending_transfer("alice")
 
     reuse = client.post(
         "/api/transfers/approve-face",
         headers={"Authorization": f"Bearer {token}"},
-        json={"pending_id": pending["pending_id"], "frames": [frame]},
+        json={"pending_id": pending["pending_id"], "frames": [frame], "confirmed": True},
     )
     assert reuse.status_code == 404
 
     # 4. Expired pending via approve-face -> 410 and deleted
     pending_exp1 = _create_pending_via_chat(client, token, 500)
-    assistant.pending_transfers["alice"]["created_at"] = time.time() - (payment_auth.PENDING_TRANSFER_TTL_SECONDS + 10)
+    exp1_info = get_state_store().get_pending_transfer("alice")
+    exp1_info["created_at"] = time.time() - (payment_auth.PENDING_TRANSFER_TTL_SECONDS + 10)
+    get_state_store().set_pending_transfer("alice", exp1_info)
     exp_resp = client.post(
         "/api/transfers/approve-face",
         headers={"Authorization": f"Bearer {token}"},
-        json={"pending_id": pending_exp1["pending_id"], "frames": [frame]},
+        json={"pending_id": pending_exp1["pending_id"], "frames": [frame], "confirmed": True},
     )
     assert exp_resp.status_code == 410
     assert exp_resp.json()["detail"] == "This transfer request expired. Please ask again."
-    assert "alice" not in assistant.pending_transfers
+    assert not get_state_store().has_pending_transfer("alice")
 
     # 5. Expired pending via typed-MPIN chat path -> cleared, says expired, redacts MPIN
     _create_pending_via_chat(client, token, 500)
-    assistant.pending_transfers["alice"]["created_at"] = time.time() - (payment_auth.PENDING_TRANSFER_TTL_SECONDS + 10)
+    exp2_info = get_state_store().get_pending_transfer("alice")
+    exp2_info["created_at"] = time.time() - (payment_auth.PENDING_TRANSFER_TTL_SECONDS + 10)
+    get_state_store().set_pending_transfer("alice", exp2_info)
     chat_exp = client.post(
         "/api/chat",
         headers={"Authorization": f"Bearer {token}"},
@@ -422,8 +427,8 @@ def test_pending_transfer_mismatch_expiry_and_single_use(client, monkeypatch):
     assert chat_exp.status_code == 200
     assert chat_exp.json()["pending_transfer"] is False
     assert "expired" in chat_exp.json()["response"].lower()
-    assert "alice" not in assistant.pending_transfers
-    history_text = " ".join(m.content for m in assistant.chat_histories.get("alice", []))
+    assert not get_state_store().has_pending_transfer("alice")
+    history_text = " ".join(m.content for m in get_state_store().get_chat_history("alice"))
     assert "1111" not in history_text
     assert "[MPIN entered]" in history_text
 
@@ -443,7 +448,7 @@ def test_liveness_vs_identity_failures_and_3rd_failure_409_keeps_typed_mpin_work
         live_fail = client.post(
             "/api/transfers/approve-face",
             headers={"Authorization": f"Bearer {token}"},
-            json={"pending_id": pid, "frames": [frame]},
+            json={"pending_id": pid, "frames": [frame], "confirmed": True},
         )
         assert live_fail.status_code == 403
         assert live_fail.json() == {
@@ -454,7 +459,7 @@ def test_liveness_vs_identity_failures_and_3rd_failure_409_keeps_typed_mpin_work
     with Session(engine) as session:
         alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
         assert alice.failed_face_attempts == 0
-    assert assistant.pending_transfers["alice"]["face_failures"] == 0
+    assert get_state_store().get_pending_transfer("alice")["face_failures"] == 0
 
     # 2. Identity failures count globally and per-pending; 1st and 2nd -> 403, 3rd -> 409 and keeps pending
     _stub_verifier(monkeypatch, identity_passed=False, liveness_passed=True, reason="identity_mismatch")
@@ -462,14 +467,14 @@ def test_liveness_vs_identity_failures_and_3rd_failure_409_keeps_typed_mpin_work
         r = client.post(
             "/api/transfers/approve-face",
             headers={"Authorization": f"Bearer {token}"},
-            json={"pending_id": pid, "frames": [frame]},
+            json={"pending_id": pid, "frames": [frame], "confirmed": True},
         )
         assert r.status_code == 403
         assert r.json() == {
             "detail": "Face not recognised.",
             "code": "face_not_recognised",
         }
-        assert assistant.pending_transfers["alice"]["face_failures"] == attempt
+        assert get_state_store().get_pending_transfer("alice")["face_failures"] == attempt
 
     # Same JWT still works cleanly after 403 payment face failures
     assert client.get(
@@ -481,11 +486,11 @@ def test_liveness_vs_identity_failures_and_3rd_failure_409_keeps_typed_mpin_work
     third = client.post(
         "/api/transfers/approve-face",
         headers={"Authorization": f"Bearer {token}"},
-        json={"pending_id": pid, "frames": [frame]},
+        json={"pending_id": pid, "frames": [frame], "confirmed": True},
     )
     assert third.status_code == 409
     assert third.json()["detail"] == "Please confirm with your MPIN instead."
-    assert "alice" in assistant.pending_transfers
+    assert get_state_store().has_pending_transfer("alice")
 
     with Session(engine) as session:
         alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
@@ -676,8 +681,8 @@ def test_pending_prompts_reason_and_cancel_endpoint(client, monkeypatch):
     assert ok_cancel.status_code == 200
     assert ok_cancel.json()["success"] is True
     assert ok_cancel.json()["response"] == "Transfer cancelled."
-    assert "alice" not in assistant.pending_transfers
-    assert assistant.chat_histories["alice"][-1].content == "Transfer cancelled."
+    assert not get_state_store().has_pending_transfer("alice")
+    assert get_state_store().get_chat_history("alice")[-1].content == "Transfer cancelled."
 
     after_cancel = client.post(
         "/api/transfers/approve-face",

@@ -1,9 +1,10 @@
 import logging
 
-from assistant import current_user_var, pending_transfers, send_money
+from assistant import current_user_var, send_money
 from routers import accounts as accounts_router
 from routers import chat as chat_router
 from routers import document as document_router
+from state_store import get_state_store
 from transfers import TransferError
 
 
@@ -14,10 +15,11 @@ def _login_alice(client) -> str:
 
 
 def _start_pending_alice_to_bob(amount: float = 100.0) -> None:
-    pending_transfers.clear()
+    store = get_state_store()
+    store.delete_pending_transfer("alice")
     current_user_var.set("alice")
     msg = send_money(recipient="bob", amount=amount, source_account="savings")
-    assert "alice" in pending_transfers, f"Expected pending transfer, got: {msg}"
+    assert store.has_pending_transfer("alice"), f"Expected pending transfer, got: {msg}"
 
 
 def test_accounts_transactions_hides_internal_error_and_logs(client, monkeypatch, caplog):

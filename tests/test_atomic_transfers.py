@@ -6,9 +6,10 @@ from sqlalchemy import text
 from sqlmodel import Session, select
 
 import transfers
-from assistant import current_user_var, pending_transfers, send_money
+from assistant import current_user_var, send_money
 from database import engine
 from models import TransactionTable, UserTable
+from state_store import get_state_store
 from transfers import InsufficientFundsError, TransferError, execute_transfer
 
 
@@ -179,7 +180,7 @@ def test_form_and_chat_transfers_preserve_messages_and_ledger_format(client):
     # 2. Voice chat transfer
     current_user_var.set("alice")
     send_money(recipient="bob", amount=50.0, source_account="savings")
-    assert "alice" in pending_transfers
+    assert get_state_store().has_pending_transfer("alice")
 
     chat_resp = client.post(
         "/api/chat",

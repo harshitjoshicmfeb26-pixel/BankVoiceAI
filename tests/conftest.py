@@ -58,6 +58,8 @@ if not _db_name.endswith("_test"):
 os.environ["DATABASE_URL"] = TEST_DB_URL
 os.environ["GEMINI_API_KEY"] = ""
 os.environ["GOOGLE_API_KEY"] = ""
+if "REDIS_URL" not in os.environ:
+    os.environ["REDIS_URL"] = ""
 if not os.environ.get("JWT_SECRET"):
     os.environ["JWT_SECRET"] = "pytest-isolated-jwt-secret-key-not-for-production-use-0123456789"
 
@@ -111,9 +113,8 @@ _install_offline_llm_stub()
 
 # Safe to import application modules now
 import main as app_main  # noqa: E402
-from assistant import chat_histories, pending_transfers  # noqa: E402
 from database import engine, init_db  # noqa: E402
-from routers.auth import voice_login_attempts  # noqa: E402
+from state_store import get_state_store  # noqa: E402
 
 assert (engine.url.database or "").endswith("_test"), "Refusing to run tests on non-_test database"
 
@@ -123,21 +124,17 @@ init_db()
 
 @pytest.fixture(autouse=True)
 def clean_test_state():
-    """Reset mutable user/ledger tables and in-memory session stores before each test."""
+    """Reset mutable user/ledger tables and state store before each test."""
     assert (engine.url.database or "").endswith("_test")
-    pending_transfers.clear()
-    chat_histories.clear()
-    voice_login_attempts.clear()
+    get_state_store().clear_all()
 
     with engine.begin() as conn:
-        conn.execute(text('TRUNCATE TABLE transaction, fixed_deposit, "user" RESTART IDENTITY CASCADE'))
+        conn.execute(text('TRUNCATE TABLE audit_event, transaction, fixed_deposit, "user" RESTART IDENTITY CASCADE'))
     init_db()
 
     yield
 
-    pending_transfers.clear()
-    chat_histories.clear()
-    voice_login_attempts.clear()
+    get_state_store().clear_all()
 
 
 @pytest.fixture()

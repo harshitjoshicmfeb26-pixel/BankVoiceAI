@@ -54,6 +54,7 @@ class FacePaymentApproveRequest(BaseModel):
     pending_id: str
     frames: list[str] = Field(..., min_length=1, max_length=5)
     mpin: Optional[str] = None
+    confirmed: bool = False
 
 
 class CancelPendingTransferRequest(BaseModel):

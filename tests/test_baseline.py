@@ -7,9 +7,10 @@ import jwt
 import pytest
 from sqlmodel import Session, select
 
-from assistant import chat_histories, current_user_var, pending_transfers, send_money
+from assistant import current_user_var, send_money
 from database import engine
 from models import TransactionTable, UserTable
+from state_store import get_state_store
 from utils import JWT_ALGORITHM, JWT_SECRET, create_access_token
 
 
@@ -92,11 +93,12 @@ def test_voice_per_transaction_cap():
 
     res_blocked = send_money(recipient="bob", amount=15000.0, source_account="savings")
     assert "strictly capped at ₹10,000.00" in res_blocked
-    assert "alice" not in pending_transfers
+    assert not get_state_store().has_pending_transfer("alice")
 
     res_allowed = send_money(recipient="bob", amount=500.0, source_account="savings")
-    assert "alice" in pending_transfers
-    assert pending_transfers["alice"]["amount"] == 500.0
+    pending = get_state_store().get_pending_transfer("alice")
+    assert pending is not None
+    assert pending["amount"] == 500.0
     assert "confirm" in res_allowed.lower() or "mpin" in res_allowed.lower()
 
 
@@ -132,8 +134,9 @@ def test_voice_daily_cumulative_cap():
     assert "₹3,000.00" in res_blocked
 
     res_ok = send_money(recipient="bob", amount=500.0, source_account="savings")
-    assert "alice" in pending_transfers
-    assert pending_transfers["alice"]["amount"] == 500.0
+    pending = get_state_store().get_pending_transfer("alice")
+    assert pending is not None
+    assert pending["amount"] == 500.0
 
 
 def test_voice_mpin_execution_gate_blocks_over_cap(client):
@@ -146,12 +149,15 @@ def test_voice_mpin_execution_gate_blocks_over_cap(client):
         session.commit()
 
     # Simulate an over-cap pending transfer reaching the MPIN execution gate
-    pending_transfers["alice"] = {
-        "recipient_username": "bob",
-        "recipient_name": "Bob Jones",
-        "amount": 15000.0,
-        "source_account": "savings",
-    }
+    get_state_store().set_pending_transfer(
+        "alice",
+        {
+            "recipient_username": "bob",
+            "recipient_name": "Bob Jones",
+            "amount": 15000.0,
+            "source_account": "savings",
+        },
+    )
 
     resp = client.post(
         "/api/chat",
@@ -190,7 +196,7 @@ def test_jwt_secret_loader_resiliency():
 def _start_pending_alice_to_bob(amount: float = 100.0) -> None:
     current_user_var.set("alice")
     init_msg = send_money(recipient="bob", amount=amount, source_account="savings")
-    if "alice" not in pending_transfers:
+    if not get_state_store().has_pending_transfer("alice"):
         raise RuntimeError(f"precondition failed: expected pending transfer, got: {init_msg}")
 
 
@@ -209,7 +215,7 @@ def test_voice_transfer_mpin_not_stored_in_chat_history(client):
     if confirm_resp.json().get("pending_transfer") is not False:
         raise RuntimeError(f"precondition failed: expected pending_transfer=False, got {confirm_resp.json()}")
 
-    history_contents = [str(msg.content) for msg in chat_histories.get("alice", [])]
+    history_contents = [str(msg.content) for msg in get_state_store().get_chat_history("alice")]
     assert all("1111" not in text for text in history_contents), (
         f"MPIN leaked into chat_histories: {history_contents}"
     )
@@ -228,7 +234,7 @@ def test_voice_transfer_wrong_mpin_not_stored_in_chat_history(client):
     assert resp.status_code == 200
     assert resp.json()["pending_transfer"] is True
 
-    history_contents = [str(msg.content) for msg in chat_histories.get("alice", [])]
+    history_contents = [str(msg.content) for msg in get_state_store().get_chat_history("alice")]
     assert all("9999" not in text for text in history_contents)
     assert "[MPIN entered]" in history_contents
 
@@ -245,7 +251,7 @@ def test_voice_transfer_spoken_mpin_words_not_stored_in_chat_history(client):
     assert resp.status_code == 200
     assert resp.json()["pending_transfer"] is False
 
-    history_contents = [str(msg.content) for msg in chat_histories.get("alice", [])]
+    history_contents = [str(msg.content) for msg in get_state_store().get_chat_history("alice")]
     assert all("one one one one" not in text.lower() for text in history_contents)
     assert all("1111" not in text for text in history_contents)
     assert "[MPIN entered]" in history_contents
@@ -263,7 +269,7 @@ def test_non_pin_message_while_transfer_pending_is_stored_normally(client):
     assert resp.status_code == 200
     assert resp.json()["pending_transfer"] is True
 
-    history_contents = [str(msg.content) for msg in chat_histories.get("alice", [])]
+    history_contents = [str(msg.content) for msg in get_state_store().get_chat_history("alice")]
     assert "what is this" in history_contents
     assert "[MPIN entered]" not in history_contents
 
@@ -280,6 +286,6 @@ def test_voice_transfer_confirmation_reply_kept_in_chat_history(client):
     assert confirm_resp.status_code == 200
     reply = confirm_resp.json()["response"]
 
-    history_contents = [str(msg.content) for msg in chat_histories.get("alice", [])]
+    history_contents = [str(msg.content) for msg in get_state_store().get_chat_history("alice")]
     assert reply in history_contents
     assert "Sent ₹100.00 to Bob Jones" in reply

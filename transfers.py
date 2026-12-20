@@ -223,12 +223,14 @@ def execute_transfer(
         sender_name = sender.name
         recipient_name = recipient.name
         session.commit()
+        tx_id = sender_tx.id
         session.expire_all()
 
         return {
             "new_balance": float(new_balance),
             "recipient_name": recipient_name,
             "sender_name": sender_name,
+            "tx_id": tx_id,
         }
     except Exception:
         session.rollback()

@@ -1,18 +1,41 @@
 import datetime
 import math
 import time
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException, Depends, Request
 from sqlmodel import Session, select
 
+from audit import record_audit_event
 import payment_auth
 from database import get_db_session
 from models import UserTable, TransactionTable
+from rate_limit import (
+    PAYMENT_APPROVAL_RATE_LIMIT_MAX,
+    PAYMENT_APPROVAL_RATE_LIMIT_WINDOW_SECONDS,
+    enforce_rate_limit,
+)
 from schemas import DirectPaymentRequest
-from transfers import MAX_IMPS_DAILY_LIMIT, MAX_IMPS_PER_TX, TransferError, execute_transfer
+from transfers import (
+    MAX_IMPS_DAILY_LIMIT,
+    MAX_IMPS_PER_TX,
+    FaceApprovalNotAllowed,
+    InsufficientFundsError,
+    TransferError,
+    execute_transfer,
+)
 
 router = APIRouter()
 
 from utils import check_mpin_with_lockout, get_current_user, is_mpin_locked, reset_face_failures
+
+
+def _classify_transfer_error(exc: TransferError) -> str:
+    if isinstance(exc, InsufficientFundsError):
+        return "insufficient_funds"
+    if isinstance(exc, FaceApprovalNotAllowed):
+        return "cap"
+    if "cap" in str(exc).lower():
+        return "cap"
+    return "limit"
 
 
 @router.get("/api/payments/approval-requirements")
@@ -38,6 +61,7 @@ async def get_payment_approval_requirements(
 @router.post("/api/payments/transfer")
 async def direct_transfer_endpoint(
     request: DirectPaymentRequest, 
+    http_request: Request,
     session: Session = Depends(get_db_session),
     current_user: str = Depends(get_current_user)
 ):
@@ -46,6 +70,17 @@ async def direct_transfer_endpoint(
     if sender_username != current_user:
         raise HTTPException(status_code=403, detail="Forbidden: You can only transfer money from your own authenticated account.")
     recipient_username = request.recipient_username.lower().strip()
+
+    if request.frames is not None:
+        enforce_rate_limit(
+            bucket="payment_approval",
+            username=sender_username,
+            limit=PAYMENT_APPROVAL_RATE_LIMIT_MAX,
+            window_seconds=PAYMENT_APPROVAL_RATE_LIMIT_WINDOW_SECONDS,
+            endpoint="/api/payments/transfer",
+            channel="web",
+            request=http_request,
+        )
     
     if sender_username == recipient_username:
         raise HTTPException(status_code=400, detail="Cannot transfer money to yourself.")
@@ -55,6 +90,13 @@ async def direct_transfer_endpoint(
 
     # Enforce IMPS limits from banking operations policy
     if request.amount > MAX_IMPS_PER_TX:
+        record_audit_event(
+            "quick_transfer",
+            username=sender_username,
+            channel="web",
+            request=http_request,
+            details={"status": "rejected", "reason": "limit", "amount": request.amount, "recipient": recipient_username, "channel": "web"},
+        )
         raise HTTPException(
             status_code=400, 
             detail=f"Transfer amount exceeds maximum per-transaction limit of ₹{MAX_IMPS_PER_TX:,.2f}."
@@ -71,6 +113,13 @@ async def direct_transfer_endpoint(
     daily_spent = sum(t.amount for t in recent_txs)
     if daily_spent + request.amount > MAX_IMPS_DAILY_LIMIT:
         remaining = max(0.0, MAX_IMPS_DAILY_LIMIT - daily_spent)
+        record_audit_event(
+            "quick_transfer",
+            username=sender_username,
+            channel="web",
+            request=http_request,
+            details={"status": "rejected", "reason": "limit", "amount": request.amount, "recipient": recipient_username, "channel": "web"},
+        )
         raise HTTPException(
             status_code=400,
             detail=f"Daily IMPS transfer limit of ₹{MAX_IMPS_DAILY_LIMIT:,.2f} exceeded. You have already transferred ₹{daily_spent:,.2f} today. Remaining daily allowance: ₹{remaining:,.2f}."
@@ -115,6 +164,13 @@ async def direct_transfer_endpoint(
                     outcome="mpin_missing",
                     elapsed_ms=(time.perf_counter() - start_time) * 1000.0,
                 )
+                record_audit_event(
+                    "quick_transfer",
+                    username=sender_username,
+                    channel="web",
+                    request=http_request,
+                    details={"status": "rejected", "reason": "wrong_mpin", "method": method_used, "amount": request.amount, "recipient": recipient_username, "channel": "web"},
+                )
                 raise HTTPException(status_code=400, detail="MPIN required for this transfer.")
             locked_mpin, secs_mpin = is_mpin_locked(sender)
             if locked_mpin:
@@ -133,22 +189,68 @@ async def direct_transfer_endpoint(
                     outcome="mpin_locked",
                     elapsed_ms=(time.perf_counter() - start_time) * 1000.0,
                 )
+                record_audit_event(
+                    "quick_transfer",
+                    username=sender_username,
+                    channel="web",
+                    request=http_request,
+                    details={"status": "rejected", "reason": "locked", "method": method_used, "amount": request.amount, "recipient": recipient_username, "channel": "web"},
+                )
                 raise HTTPException(
                     status_code=423,
                     detail=f"Transfers are temporarily locked. Try again in {mins_mpin} minutes.",
                 )
 
-        face_res = await payment_auth.verify_payment_face_frames(
-            session,
-            sender,
-            request.frames,
-            amount=request.amount,
-            channel="web",
-            required=required,
-            method_used=method_used,
-            rolling_total=rolling_total,
-            start_time=start_time,
-        )
+        try:
+            face_res = await payment_auth.verify_payment_face_frames(
+                session,
+                sender,
+                request.frames,
+                amount=request.amount,
+                channel="web",
+                required=required,
+                method_used=method_used,
+                rolling_total=rolling_total,
+                start_time=start_time,
+            )
+        except payment_auth.PaymentFaceError as pfe:
+            reason_map = {
+                "face_not_verified": "liveness_failed",
+                "face_not_recognised": "face_not_recognised",
+                "no_face": "face_not_recognised",
+            }
+            record_audit_event(
+                "quick_transfer",
+                username=sender_username,
+                channel="web",
+                request=http_request,
+                details={
+                    "status": "rejected",
+                    "reason": reason_map.get(pfe.code, "face_not_recognised"),
+                    "method": method_used,
+                    "amount": request.amount,
+                    "recipient": recipient_username,
+                    "channel": "web",
+                },
+            )
+            raise
+        except HTTPException as exc:
+            record_audit_event(
+                "quick_transfer",
+                username=sender_username,
+                channel="web",
+                request=http_request,
+                details={
+                    "status": "rejected",
+                    "reason": "locked" if exc.status_code == 423 else "face_not_recognised",
+                    "method": method_used,
+                    "amount": request.amount,
+                    "recipient": recipient_username,
+                    "channel": "web",
+                },
+            )
+            raise
+
         identity_result = "pass" if face_res.identity_passed else "fail"
         liveness_result = "pass" if face_res.liveness_passed else "fail"
         best_similarity = face_res.best_similarity
@@ -173,6 +275,20 @@ async def direct_transfer_endpoint(
                     outcome="mpin_locked" if exc.status_code == 423 else "incorrect_mpin",
                     elapsed_ms=(time.perf_counter() - start_time) * 1000.0,
                 )
+                record_audit_event(
+                    "quick_transfer",
+                    username=sender_username,
+                    channel="web",
+                    request=http_request,
+                    details={
+                        "status": "rejected",
+                        "reason": "locked" if exc.status_code == 423 else "wrong_mpin",
+                        "method": method_used,
+                        "amount": request.amount,
+                        "recipient": recipient_username,
+                        "channel": "web",
+                    },
+                )
                 raise
 
         auth_method = required
@@ -193,6 +309,13 @@ async def direct_transfer_endpoint(
                 outcome="mpin_missing",
                 elapsed_ms=(time.perf_counter() - start_time) * 1000.0,
             )
+            record_audit_event(
+                "quick_transfer",
+                username=sender_username,
+                channel="web",
+                request=http_request,
+                details={"status": "rejected", "reason": "wrong_mpin", "method": method_used, "amount": request.amount, "recipient": recipient_username, "channel": "web"},
+            )
             raise HTTPException(status_code=400, detail="MPIN required for this transfer.")
 
         try:
@@ -211,6 +334,20 @@ async def direct_transfer_endpoint(
                 rolling_total=rolling_total,
                 outcome="mpin_locked" if exc.status_code == 423 else "incorrect_mpin",
                 elapsed_ms=(time.perf_counter() - start_time) * 1000.0,
+            )
+            record_audit_event(
+                "quick_transfer",
+                username=sender_username,
+                channel="web",
+                request=http_request,
+                details={
+                    "status": "rejected",
+                    "reason": "locked" if exc.status_code == 423 else "wrong_mpin",
+                    "method": method_used,
+                    "amount": request.amount,
+                    "recipient": recipient_username,
+                    "channel": "web",
+                },
             )
             raise
         auth_method = "mpin"
@@ -240,6 +377,20 @@ async def direct_transfer_endpoint(
             outcome="transfer_error",
             elapsed_ms=(time.perf_counter() - start_time) * 1000.0,
         )
+        record_audit_event(
+            "quick_transfer",
+            username=sender_username,
+            channel="web",
+            request=http_request,
+            details={
+                "status": "rejected",
+                "reason": _classify_transfer_error(e),
+                "method": auth_method,
+                "amount": request.amount,
+                "recipient": recipient_username,
+                "channel": "web",
+            },
+        )
         raise HTTPException(status_code=400, detail=str(e))
 
     payment_auth.log_payment_approval(
@@ -255,6 +406,20 @@ async def direct_transfer_endpoint(
         rolling_total=rolling_total,
         outcome="approved",
         elapsed_ms=(time.perf_counter() - start_time) * 1000.0,
+    )
+    record_audit_event(
+        "quick_transfer",
+        username=sender_username,
+        channel="web",
+        request=http_request,
+        details={
+            "status": "approved",
+            "method": auth_method,
+            "amount": request.amount,
+            "recipient": recipient_username,
+            "channel": "web",
+            "tx_id": result.get("tx_id"),
+        },
     )
 
     return {

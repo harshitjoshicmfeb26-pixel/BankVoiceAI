@@ -3,9 +3,10 @@ import datetime
 import pytest
 from sqlmodel import Session, select
 
-from assistant import chat_histories, current_user_var, pending_transfers, send_money
+from assistant import current_user_var, send_money
 from database import engine
 from models import UserTable
+from state_store import get_state_store
 
 
 def _login_alice(client) -> str:
@@ -33,7 +34,7 @@ def _form_transfer(client, token: str, mpin: str, amount: float = 100.0):
 def _start_pending_alice_to_bob(amount: float = 100.0) -> None:
     current_user_var.set("alice")
     msg = send_money(recipient="bob", amount=amount, source_account="savings")
-    assert "alice" in pending_transfers, f"Expected pending transfer, got: {msg}"
+    assert get_state_store().has_pending_transfer("alice"), f"Expected pending transfer, got: {msg}"
 
 
 def test_form_path_lockout_and_blocks_correct_mpin(client):
@@ -74,7 +75,7 @@ def test_shared_counter_across_chat_and_form_paths(client):
         assert chat_resp.json()["pending_transfer"] is True
 
     # Ensure MPIN was still redacted on failed chat attempts
-    history_contents = [str(m.content) for m in chat_histories.get("alice", [])]
+    history_contents = [str(m.content) for m in get_state_store().get_chat_history("alice")]
     assert all("9999" not in txt for txt in history_contents)
     assert "[MPIN entered]" in history_contents
 
@@ -94,9 +95,9 @@ def test_shared_counter_across_chat_and_form_paths(client):
     assert locked_chat_resp.status_code == 200
     assert locked_chat_resp.json()["pending_transfer"] is False
     assert "locked" in locked_chat_resp.json()["response"].lower()
-    assert "alice" not in pending_transfers
+    assert not get_state_store().has_pending_transfer("alice")
 
-    history_after = [str(m.content) for m in chat_histories.get("alice", [])]
+    history_after = [str(m.content) for m in get_state_store().get_chat_history("alice")]
     assert all("1111" not in txt for txt in history_after)
 
 
@@ -158,7 +159,7 @@ def test_send_money_refuses_new_pending_transfer_while_locked(client):
 
     current_user_var.set("alice")
     res = send_money(recipient="bob", amount=100.0, source_account="savings")
-    assert "alice" not in pending_transfers
+    assert not get_state_store().has_pending_transfer("alice")
     assert "locked" in res.lower()
 
 

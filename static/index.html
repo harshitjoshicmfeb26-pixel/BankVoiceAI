@@ -12,7 +12,7 @@
         rel="stylesheet">
     <!-- FontAwesome for beautiful icons -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-    <link rel="stylesheet" href="style.css?v=1.0.3">
+    <link rel="stylesheet" href="style.css?v=1.0.5">
 </head>
 
 <body>
@@ -64,6 +64,10 @@
                             <button type="button" id="dropdown-reset-face-btn">
                                 <i class="fa-solid fa-camera"></i> Reset/Enroll Face Scan
                             </button>
+                            <label class="settings-toggle-item" id="lbl-setting-read-payment-details" for="setting-read-payment-details">
+                                <input type="checkbox" id="setting-read-payment-details">
+                                <span id="text-read-payment-details">Read payment details aloud</span>
+                            </label>
                         </div>
                     </div>
 
@@ -1114,6 +1118,7 @@
                 <button type="button" class="close-modal-btn" id="close-payment-face-modal">&times;</button>
             </div>
             <div class="modal-body payment-face-modal-body">
+                <div id="payment-modal-amount-hero" class="payment-modal-amount-hero hidden"></div>
                 <div id="payment-modal-summary" class="payment-modal-summary"></div>
                 <div id="payment-modal-reason" class="payment-modal-reason hidden"></div>
                 <div class="face-camera-wrapper">
@@ -1161,7 +1166,7 @@
     </button>
 
     <!-- Script loading -->
-    <script src="app.js?v=1.1.2"></script>
+    <script src="app.js?v=1.1.6"></script>
 </body>
 
 </html>

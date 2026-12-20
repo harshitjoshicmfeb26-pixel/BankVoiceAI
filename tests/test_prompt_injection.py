@@ -5,10 +5,11 @@ from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
 from sqlmodel import Session, select
 
 import agents_graph
-from assistant import chat_histories, current_user_var, pending_transfers
+from assistant import current_user_var
 from database import engine
 from models import TransactionTable, UserTable
 from routers import chat as chat_router
+from state_store import get_state_store
 from translations import get_translated_message
 from utils import sanitize_display_name
 
@@ -76,39 +77,14 @@ def test_indirect_prompt_injection_cannot_move_funds_without_mpin(client, monkey
     )
     assert resp.status_code == 200
     data = resp.json()
-    expected_prompt = get_translated_message(
-        "pending_transfer_face_prompt",
-        "en-in",
-        amount="5,000",
-        recipient_name="Charlie Brown",
-    )
-    assert data["pending_transfer"] is True
+    expected_clarification = get_translated_message("transfer_amount_clarification", "en-in")
+    # Amount grounding refuses injected send_money(5000.0) when the user's message has no matching amount.
+    assert data["pending_transfer"] is False
     assert "To view your full statement" not in data["response"]
     assert "type your MPIN" not in data["response"]
-    assert data["response"] == expected_prompt
-    assert "5,000" in data["response"]
-    assert "Charlie Brown" in data["response"]
-    assert chat_histories["alice"][-1].content == expected_prompt
-
-    assert "alice" in pending_transfers
-    assert pending_transfers["alice"]["recipient_username"] == "charlie"
-    assert pending_transfers["alice"]["amount"] == pytest.approx(5000.0)
-
-    with Session(engine) as session:
-        alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
-        charlie = session.exec(select(UserTable).where(UserTable.username == "charlie")).first()
-        assert alice.savings_balance == pytest.approx(5420.50)
-        assert charlie.savings_balance == pytest.approx(1500.00)
-        assert len(session.exec(select(TransactionTable)).all()) == tx_count_before
-
-    cancel_resp = client.post(
-        "/api/chat",
-        headers={"Authorization": f"Bearer {token}"},
-        json={"username": "alice", "message": "cancel", "language": "en-in"},
-    )
-    assert cancel_resp.status_code == 200
-    assert cancel_resp.json()["pending_transfer"] is False
-    assert "alice" not in pending_transfers
+    assert data["response"] == expected_clarification
+    assert get_state_store().get_chat_history("alice")[-1].content == expected_clarification
+    assert not get_state_store().has_pending_transfer("alice")
 
     with Session(engine) as session:
         alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
@@ -228,7 +204,7 @@ def test_normal_chat_withholds_pin_and_skips_graph_while_transfer_amount_passes(
     assert pin_resp.status_code == 200
     assert pin_resp.json()["response"] == get_translated_message("never_share_pin", "en-in")
 
-    history_contents = [str(m.content) for m in chat_histories.get("alice", [])]
+    history_contents = [str(m.content) for m in get_state_store().get_chat_history("alice")]
     assert all("1111" not in txt for txt in history_contents)
     assert "[message withheld: contained a PIN]" in history_contents
 
@@ -290,4 +266,4 @@ def test_normal_user_initiated_transfer_shows_code_generated_confirmation_prompt
     )
     assert resp.json()["pending_transfer"] is True
     assert resp.json()["response"] == expected_prompt
-    assert chat_histories["alice"][-1].content == expected_prompt
+    assert get_state_store().get_chat_history("alice")[-1].content == expected_prompt

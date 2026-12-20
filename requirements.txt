@@ -23,6 +23,7 @@ fastembed==0.8.1
 transformers==5.19.0
 huggingface_hub==1.33.0
 pillow==12.3.0
+redis==8.2.1
 
 
 
