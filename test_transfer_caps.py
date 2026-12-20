@@ -17,7 +17,8 @@ if hasattr(sys.stdout, "reconfigure"):
 from sqlmodel import Session, select
 from database import engine
 from models import UserTable, TransactionTable
-from assistant import send_money, current_user_var, pending_transfers
+from assistant import send_money, current_user_var
+from state_store import get_state_store
 
 def test_voice_per_transaction_cap():
     print("\n--- Test 1: Voice Per-Transaction Cap (₹10,000) ---")
@@ -32,10 +33,10 @@ def test_voice_per_transaction_cap():
     # 2. Transfer at or below ₹10,000 (Alice's seed balance is ~₹820.50)
     res_allowed = send_money(recipient="bob", amount=500.0, source_account="savings")
     print(f"Transfer ₹500 result:\n  -> {res_allowed}")
-    assert "alice" in pending_transfers, "Expected transfer to be pending for alice"
-    assert pending_transfers["alice"]["amount"] == 500.0
+    assert get_state_store().has_pending_transfer("alice"), "Expected transfer to be pending for alice"
+    assert get_state_store().get_pending_transfer("alice")["amount"] == 500.0
     print("✅ Allowed ₹500 transfer successfully placed into pending state.")
-    del pending_transfers["alice"]
+    get_state_store().delete_pending_transfer("alice")
 
 def test_voice_daily_cumulative_cap():
     print("\n--- Test 2: Voice Daily Cumulative Cap (₹25,000) ---")
@@ -77,10 +78,10 @@ def test_voice_daily_cumulative_cap():
             
             # An allowed transfer of ₹500 (total ₹22,500 <= ₹25,000) should succeed
             res_ok = send_money(recipient="bob", amount=500.0, source_account="savings")
-            assert "alice" in pending_transfers
-            assert pending_transfers["alice"]["amount"] == 500.0
+            assert get_state_store().has_pending_transfer("alice")
+            assert get_state_store().get_pending_transfer("alice")["amount"] == 500.0
             print("✅ Transfer within remaining allowance (₹500) successfully accepted.")
-            del pending_transfers["alice"]
+            get_state_store().delete_pending_transfer("alice")
         finally:
             # Cleanup mock transactions
             session.delete(tx1)

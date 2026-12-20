@@ -10,6 +10,7 @@ from sqlmodel import Session, select
 
 import face_verification
 from models import TransactionTable, UserTable
+from state_store import get_state_store
 from utils import FACE_MAX_FAILURES, is_face_locked, register_face_failure
 
 _logger = logging.getLogger("bankvoiceai.payment_auth")
@@ -283,8 +284,15 @@ async def verify_payment_face_frames(
     if res.reason in {"no_face_detected", "identity_mismatch"} or not res.identity_passed:
         live_str = "pass" if res.liveness_passed else ("skipped" if res.reason == "no_face_detected" else "fail")
         new_failures = register_face_failure(session, username)
+        pending_failures = None
         if pending_info is not None:
-            pending_info["face_failures"] = pending_info.get("face_failures", 0) + 1
+            pending_failures = get_state_store().increment_pending_face_failures(
+                username,
+                pending_info.get("pending_id"),
+            )
+            if pending_failures is None:
+                pending_failures = int(pending_info.get("face_failures", 0)) + 1
+            pending_info["face_failures"] = pending_failures
         _log_fail("fail", live_str, res.reason)
 
         if new_failures >= FACE_MAX_FAILURES:
@@ -292,7 +300,7 @@ async def verify_payment_face_frames(
             _, lock_secs = is_face_locked(refreshed)
             raise_face_locked_http(lock_secs)
 
-        if pending_info is not None and pending_info["face_failures"] >= PENDING_FACE_MAX_FAILURES:
+        if pending_info is not None and (pending_failures or 0) >= PENDING_FACE_MAX_FAILURES:
             raise HTTPException(status_code=409, detail="Please confirm with your MPIN instead.")
 
         if res.reason == "no_face_detected":

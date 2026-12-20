@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from database import init_db
 from payment_auth import PaymentFaceError
 from routers import router
+from state_store import get_state_store
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO"),
@@ -19,8 +20,9 @@ logging.basicConfig(
 # Lifespan context manager to handle startup/shutdown tasks
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Initialize the database & seed if necessary
+    # Initialize the database & seed if necessary, and validate state store (Redis or memory)
     init_db()
+    get_state_store()
     yield
 
 # FastAPI initialization

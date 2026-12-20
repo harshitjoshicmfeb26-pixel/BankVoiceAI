@@ -24,7 +24,8 @@ from face_verification import (
     extract_face_with_box as _extract_face_with_box,
 )
 from models import UserTable, TransactionTable
-from assistant import chat_histories, client
+from assistant import client
+from state_store import get_state_store
 from google.genai import types
 from inference import (
     SFACE_MODEL_VERSION,
@@ -55,9 +56,6 @@ from schemas import (
 )
 
 router = APIRouter()
-
-# In-memory rate limiter for voice login attempts: username -> list of timestamp floats
-voice_login_attempts = {}
 
 DEFAULT_SECURITY_QUESTIONS = (
     "What is your favorite pet's name?",
@@ -116,7 +114,7 @@ async def login_endpoint(request: LoginRequest, session: Session = Depends(get_d
         session.commit()
         
     if user and verify_credential(request.password, user.password, on_success_callback=save_pwd_hash):
-        chat_histories[username] = []
+        get_state_store().clear_chat_history(username)
         from utils import create_access_token
         token = create_access_token(username)
         return {
@@ -249,9 +247,8 @@ async def voice_login_endpoint(request: VoiceLoginRequest, session: Session = De
     now_ts = datetime.datetime.now().timestamp()
     
     # Rate limit check: max 5 failed attempts per 5-minute rolling window
-    recent_attempts = [t for t in voice_login_attempts.get(username_clean, []) if now_ts - t < 300]
-    voice_login_attempts[username_clean] = recent_attempts
-    if len(recent_attempts) >= 5:
+    store = get_state_store()
+    if store.count_voice_attempts(username_clean, now_ts=now_ts) >= 5:
         return {
             "success": False,
             "message": "Too many failed voice login attempts. Please wait 5 minutes before trying again."
@@ -259,7 +256,7 @@ async def voice_login_endpoint(request: VoiceLoginRequest, session: Session = De
         
     # Minimum spoken length validation
     if len(spoken) < 6:
-        voice_login_attempts[username_clean].append(now_ts)
+        store.record_voice_attempt(username_clean, now_ts=now_ts)
         return {
             "success": False,
             "message": "Spoken passphrase is too short. Please speak your full registered passphrase."
@@ -267,21 +264,21 @@ async def voice_login_endpoint(request: VoiceLoginRequest, session: Session = De
         
     user = session.exec(select(UserTable).where(UserTable.username == username_clean)).first()
     if not user:
-        voice_login_attempts[username_clean].append(now_ts)
+        store.record_voice_attempt(username_clean, now_ts=now_ts)
         return {
             "success": False,
             "message": "User not found."
         }
         
     if not user.voice_passphrase or not check_passphrase_similarity(user.voice_passphrase, spoken):
-        voice_login_attempts[username_clean].append(now_ts)
+        store.record_voice_attempt(username_clean, now_ts=now_ts)
         return {
             "success": False,
             "message": "Voice passphrase not matched."
         }
         
     # Clear rate limit attempts upon successful verification
-    voice_login_attempts.pop(username_clean, None)
+    store.clear_voice_attempts(username_clean)
     matched_user = user
     username = matched_user.username
     
@@ -289,7 +286,7 @@ async def voice_login_endpoint(request: VoiceLoginRequest, session: Session = De
     # We rely on passphrase similarity match alone.
     print(f"Bypassing voice biometric verification for '{username}' (passphrase matched).", flush=True)
         
-    chat_histories[username] = []
+    store.clear_chat_history(username)
     from utils import create_access_token
     token = create_access_token(username)
     return {
@@ -569,7 +566,7 @@ async def face_login_endpoint(request: FaceLoginRequest, session: Session = Depe
 
     if res.identity_passed:
         reset_face_failures(session, username_clean)
-        chat_histories[username_clean] = []
+        get_state_store().clear_chat_history(username_clean)
         token = create_access_token(username_clean)
         return {
             "success": True,

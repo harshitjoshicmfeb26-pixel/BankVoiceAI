@@ -23,10 +23,9 @@ from assistant import (
     client,
     current_user_var,
     current_language_var,
-    pending_transfers,
     last_queried_transactions,
-    chat_histories
 )
+from state_store import get_state_store
 from agents_graph import agents_graph
 from utils import (
     MPIN_MAX_FAILURES,
@@ -152,36 +151,49 @@ def prune_chat_history(messages, max_messages=20):
     return messages[cutoff:]
 
 def add_to_history(username: str, user_message: str, assistant_response: str):
-    history = chat_histories.setdefault(username, [])
-    history.append(HumanMessage(content=user_message))
-    history.append(AIMessage(content=assistant_response))
-    chat_histories[username] = prune_chat_history(history)
+    get_state_store().append_chat_messages(
+        username,
+        HumanMessage(content=user_message),
+        AIMessage(content=assistant_response),
+    )
 
 
 def _attach_pending_metadata(resp: dict, username: str, session: Session, effective_language: str) -> dict:
-    if resp.get("pending_transfer") and username in pending_transfers:
-        tx_info = pending_transfers[username]
-        if "pending_id" not in tx_info:
-            tx_info["pending_id"] = secrets.token_urlsafe(16)
-        if "created_at" not in tx_info:
-            tx_info["created_at"] = time.time()
-        if "required" not in tx_info or "rolling_total" not in tx_info:
-            approval_info = payment_auth.evaluate_approval(session, username, float(tx_info["amount"]))
-            tx_info["required"] = approval_info["required"]
-            tx_info["reason"] = approval_info["reason"]
-            tx_info["rolling_total"] = approval_info["rolling_total"]
-            tx_info["face_only_max"] = approval_info["face_only_max"]
-            tx_info["face_only_cap"] = approval_info["face_only_cap"]
-        if "face_failures" not in tx_info:
-            tx_info["face_failures"] = 0
-        if "language" not in tx_info:
-            tx_info["language"] = effective_language
-        resp["pending_id"] = tx_info["pending_id"]
-        resp["required_approval"] = tx_info["required"]
-        resp["reason"] = tx_info.get("reason")
-        resp["rolling_total"] = tx_info.get("rolling_total", 0.0)
-        resp["face_only_max"] = tx_info.get("face_only_max", float(payment_auth.FACE_ONLY_MAX_PER_TX))
-        resp["face_only_cap"] = tx_info.get("face_only_cap", float(payment_auth.FACE_ONLY_ROLLING_CAP))
+    if not resp.get("pending_transfer"):
+        return resp
+    store = get_state_store()
+    tx_info = store.get_pending_transfer(username)
+    if not tx_info:
+        return resp
+    changed = False
+    if "pending_id" not in tx_info:
+        tx_info["pending_id"] = secrets.token_urlsafe(16)
+        changed = True
+    if "created_at" not in tx_info:
+        tx_info["created_at"] = time.time()
+        changed = True
+    if "required" not in tx_info or "rolling_total" not in tx_info:
+        approval_info = payment_auth.evaluate_approval(session, username, float(tx_info["amount"]))
+        tx_info["required"] = approval_info["required"]
+        tx_info["reason"] = approval_info["reason"]
+        tx_info["rolling_total"] = approval_info["rolling_total"]
+        tx_info["face_only_max"] = approval_info["face_only_max"]
+        tx_info["face_only_cap"] = approval_info["face_only_cap"]
+        changed = True
+    if "face_failures" not in tx_info:
+        tx_info["face_failures"] = 0
+        changed = True
+    if "language" not in tx_info:
+        tx_info["language"] = effective_language
+        changed = True
+    if changed:
+        store.set_pending_transfer(username, tx_info, preserve_ttl=True)
+    resp["pending_id"] = tx_info["pending_id"]
+    resp["required_approval"] = tx_info["required"]
+    resp["reason"] = tx_info.get("reason")
+    resp["rolling_total"] = tx_info.get("rolling_total", 0.0)
+    resp["face_only_max"] = tx_info.get("face_only_max", float(payment_auth.FACE_ONLY_MAX_PER_TX))
+    resp["face_only_cap"] = tx_info.get("face_only_cap", float(payment_auth.FACE_ONLY_ROLLING_CAP))
     return resp
 
 
@@ -210,18 +222,19 @@ async def chat_endpoint(
     current_language_var.set(effective_language)
 
     # Check if there is a pending transfer for this user
-    if username in pending_transfers:
+    store = get_state_store()
+    transfer_info = store.get_pending_transfer(username)
+    if transfer_info is not None:
         user_msg = request.message.lower().strip()
         user_msg = normalize_spoken_digits(user_msg)
 
         resp = None
         pin_attempt = False
-        transfer_info = pending_transfers[username]
         mpin_match = re.search(r"\b(\d{4})\b", user_msg)
 
         if _is_pending_expired(transfer_info):
             expired_pin = bool(mpin_match and not transfer_info.get("pending_recipient_resolution"))
-            del pending_transfers[username]
+            store.delete_pending_transfer(username)
             expired_text = get_translated_message("transfer_expired", effective_language)
             stored_user_message = "[MPIN entered]" if expired_pin else request.message
             add_to_history(username, stored_user_message, expired_text)
@@ -243,7 +256,7 @@ async def chat_endpoint(
 
             locked, secs_remaining = is_mpin_locked(db_user)
             if locked:
-                del pending_transfers[username]
+                store.delete_pending_transfer(username)
                 mins_remaining = max(1, math.ceil(secs_remaining / 60))
                 payment_auth.log_payment_approval(
                     username=username,
@@ -273,96 +286,102 @@ async def chat_endpoint(
                     session.commit()
 
                 if verify_credential(entered_mpin, db_user.mpin, on_success_callback=save_mpin_hash):
-                    # MPIN is correct! Reset failure counter and complete the transfer atomically.
+                    # MPIN is correct! Reset failure counter and atomically claim before moving money.
                     reset_mpin_failures(session, username)
-                    tx_info = pending_transfers[username]
-                    del pending_transfers[username]
+                    tx_info = store.claim_pending_transfer(username, transfer_info.get("pending_id"))
+                    if tx_info is None:
+                        resp = {
+                            "response": get_translated_message("transfer_expired", effective_language),
+                            "state": get_user_current_state(username, session),
+                            "pending_transfer": False,
+                            "language": effective_language,
+                        }
+                    else:
+                        recipient_uname = tx_info["recipient_username"]
+                        recipient_name = tx_info["recipient_name"]
+                        amount = tx_info["amount"]
+                        source = tx_info["source_account"]
 
-                    recipient_uname = tx_info["recipient_username"]
-                    recipient_name = tx_info["recipient_name"]
-                    amount = tx_info["amount"]
-                    source = tx_info["source_account"]
+                        try:
+                            result = execute_transfer(
+                                session=session,
+                                sender_username=username,
+                                recipient_username=recipient_uname,
+                                amount=amount,
+                                source_account=source,
+                                channel="voice",
+                                auth_method="mpin",
+                            )
+                            response_text = get_translated_message(
+                                "transfer_success",
+                                effective_language,
+                                amount=amount,
+                                recipient_name=result["recipient_name"],
+                                source=source,
+                                new_balance=result["new_balance"],
+                            )
+                            payment_auth.log_payment_approval(
+                                username=username,
+                                amount=amount,
+                                channel="voice",
+                                required=tx_required,
+                                method_used="mpin",
+                                identity_result="n/a",
+                                liveness_result="n/a",
+                                best_similarity=None,
+                                liveness_score=None,
+                                rolling_total=rolling_total,
+                                outcome="approved",
+                                elapsed_ms=(time.perf_counter() - attempt_start) * 1000.0,
+                            )
+                        except TransferError as e:
+                            payment_auth.log_payment_approval(
+                                username=username,
+                                amount=tx_amount,
+                                channel="voice",
+                                required=tx_required,
+                                method_used="mpin",
+                                identity_result="n/a",
+                                liveness_result="n/a",
+                                best_similarity=None,
+                                liveness_score=None,
+                                rolling_total=rolling_total,
+                                outcome="transfer_error",
+                                elapsed_ms=(time.perf_counter() - attempt_start) * 1000.0,
+                            )
+                            response_text = get_translated_message("transfer_failed", effective_language, error=str(e))
+                        except Exception:
+                            logging.exception("Unexpected error during voice transfer execution for user '%s'", username)
+                            payment_auth.log_payment_approval(
+                                username=username,
+                                amount=tx_amount,
+                                channel="voice",
+                                required=tx_required,
+                                method_used="mpin",
+                                identity_result="n/a",
+                                liveness_result="n/a",
+                                best_similarity=None,
+                                liveness_score=None,
+                                rolling_total=rolling_total,
+                                outcome="error",
+                                elapsed_ms=(time.perf_counter() - attempt_start) * 1000.0,
+                            )
+                            response_text = get_translated_message(
+                                "transfer_failed",
+                                effective_language,
+                                error="an internal error occurred",
+                            )
 
-                    try:
-                        result = execute_transfer(
-                            session=session,
-                            sender_username=username,
-                            recipient_username=recipient_uname,
-                            amount=amount,
-                            source_account=source,
-                            channel="voice",
-                            auth_method="mpin",
-                        )
-                        response_text = get_translated_message(
-                            "transfer_success",
-                            effective_language,
-                            amount=amount,
-                            recipient_name=result["recipient_name"],
-                            source=source,
-                            new_balance=result["new_balance"],
-                        )
-                        payment_auth.log_payment_approval(
-                            username=username,
-                            amount=amount,
-                            channel="voice",
-                            required=tx_required,
-                            method_used="mpin",
-                            identity_result="n/a",
-                            liveness_result="n/a",
-                            best_similarity=None,
-                            liveness_score=None,
-                            rolling_total=rolling_total,
-                            outcome="approved",
-                            elapsed_ms=(time.perf_counter() - attempt_start) * 1000.0,
-                        )
-                    except TransferError as e:
-                        payment_auth.log_payment_approval(
-                            username=username,
-                            amount=amount,
-                            channel="voice",
-                            required=tx_required,
-                            method_used="mpin",
-                            identity_result="n/a",
-                            liveness_result="n/a",
-                            best_similarity=None,
-                            liveness_score=None,
-                            rolling_total=rolling_total,
-                            outcome="transfer_error",
-                            elapsed_ms=(time.perf_counter() - attempt_start) * 1000.0,
-                        )
-                        response_text = get_translated_message("transfer_failed", effective_language, error=str(e))
-                    except Exception:
-                        logging.exception("Unexpected error during voice transfer execution for user '%s'", username)
-                        payment_auth.log_payment_approval(
-                            username=username,
-                            amount=amount,
-                            channel="voice",
-                            required=tx_required,
-                            method_used="mpin",
-                            identity_result="n/a",
-                            liveness_result="n/a",
-                            best_similarity=None,
-                            liveness_score=None,
-                            rolling_total=rolling_total,
-                            outcome="error",
-                            elapsed_ms=(time.perf_counter() - attempt_start) * 1000.0,
-                        )
-                        response_text = get_translated_message(
-                            "transfer_failed",
-                            effective_language,
-                            error="an internal error occurred",
-                        )
-
-                    resp = {
-                        "response": response_text,
-                        "state": get_user_current_state(username, session),
-                        "pending_transfer": False,
-                        "language": effective_language
-                    }
+                        resp = {
+                            "response": response_text,
+                            "state": get_user_current_state(username, session),
+                            "pending_transfer": False,
+                            "language": effective_language
+                        }
                 else:
                     # Incorrect MPIN
                     new_failures = register_mpin_failure(session, username)
-                    tx_info = pending_transfers[username]
+                    tx_info = transfer_info
                     attempts = tx_info.get("attempts", 0) + 1
                     tx_info["attempts"] = attempts
                     payment_auth.log_payment_approval(
@@ -381,7 +400,7 @@ async def chat_endpoint(
                     )
 
                     if new_failures >= MPIN_MAX_FAILURES:
-                        del pending_transfers[username]
+                        store.delete_pending_transfer(username)
                         db_user = session.exec(select(UserTable).where(UserTable.username == username)).first()
                         _, secs_remaining = is_mpin_locked(db_user)
                         mins_remaining = max(1, math.ceil(secs_remaining / 60))
@@ -393,7 +412,7 @@ async def chat_endpoint(
                         }
                     elif attempts >= 3:
                         # Cancel the transfer and signal logout
-                        del pending_transfers[username]
+                        store.delete_pending_transfer(username)
                         resp = {
                             "response": get_translated_message("too_many_attempts", effective_language),
                             "state": get_user_current_state(username, session),
@@ -402,6 +421,7 @@ async def chat_endpoint(
                             "language": effective_language
                         }
                     else:
+                        store.set_pending_transfer(username, tx_info, preserve_ttl=True)
                         remaining_attempts = 3 - attempts
                         attempt_word = "attempt" if remaining_attempts == 1 else "attempts"
                         if "hi" in (effective_language or "").lower():
@@ -416,7 +436,7 @@ async def chat_endpoint(
                             "language": effective_language
                         }
         elif not mpin_match and _is_cancel_intent(user_msg):
-            del pending_transfers[username]
+            store.claim_pending_transfer(username, transfer_info.get("pending_id"))
             resp = {
                 "response": get_translated_message("cancel_success", effective_language),
                 "state": get_user_current_state(username, session),
@@ -473,6 +493,7 @@ async def chat_endpoint(
                 transfer_info["recipient_name"] = matched_recipient["name"]
                 del transfer_info["pending_recipient_resolution"]
                 del transfer_info["possible_recipients"]
+                store.set_pending_transfer(username, transfer_info, preserve_ttl=True)
 
                 response_text = _build_new_pending_transfer_message(transfer_info, effective_language)
                 resp = {
@@ -492,7 +513,7 @@ async def chat_endpoint(
                 }
         else:
             # User sent a message but did not provide a 4-digit MPIN or cancel
-            transfer_details = pending_transfers[username]
+            transfer_details = transfer_info
             resp = {
                 "response": _build_new_pending_transfer_message(transfer_details, effective_language),
                 "state": get_user_current_state(username, session),
@@ -533,13 +554,13 @@ async def chat_endpoint(
             # Reset last queried transactions before generation
             last_queried_transactions.set(None)
 
-            # Build pruned message list without mutating stored chat_histories until the graph succeeds
-            existing_history = list(chat_histories.get(username, []))
+            # Build pruned message list without mutating stored chat history until the graph succeeds
+            existing_history = store.get_chat_history(username)
             existing_history.append(HumanMessage(content=request.message))
             history_for_graph = prune_chat_history(existing_history)
 
             # Invoke LangGraph multi-agent system with recursion guard
-            had_pending_before = username in pending_transfers
+            had_pending_before = store.has_pending_transfer(username)
             inputs = {
                 "messages": history_for_graph,
                 "db_user_name": db_user.name,
@@ -556,15 +577,16 @@ async def chat_endpoint(
 
             # Never trust model text when a brand-new pending transfer was created
             updated_messages = list(result["messages"])
-            if not had_pending_before and username in pending_transfers:
-                response_text = _build_new_pending_transfer_message(pending_transfers[username], effective_language)
+            pending_after = store.get_pending_transfer(username)
+            if not had_pending_before and pending_after is not None:
+                response_text = _build_new_pending_transfer_message(pending_after, effective_language)
                 if updated_messages and isinstance(updated_messages[-1], AIMessage):
                     updated_messages[-1] = AIMessage(content=response_text)
                 else:
                     updated_messages.append(AIMessage(content=response_text))
 
-            # Save the full updated messages list back to history
-            chat_histories[username] = updated_messages
+            # Save the updated messages list back to state store
+            store.replace_chat_history(username, updated_messages)
 
             # Retrieve the queried transactions from the tool call, if any
             queried_txs = last_queried_transactions.get()
@@ -575,7 +597,7 @@ async def chat_endpoint(
                 {
                     "response": response_text,
                     "state": get_user_current_state(username, session),
-                    "pending_transfer": username in pending_transfers,
+                    "pending_transfer": pending_after is not None,
                     "queried_transactions": queried_txs,
                     "active_agent": active_agent,
                     "language": effective_language,
@@ -592,7 +614,7 @@ async def chat_endpoint(
                 {
                     "response": polite_reply,
                     "state": get_user_current_state(username, session),
-                    "pending_transfer": username in pending_transfers,
+                    "pending_transfer": store.has_pending_transfer(username),
                     "queried_transactions": None,
                     "active_agent": None,
                     "language": effective_language,
@@ -611,7 +633,7 @@ async def chat_endpoint(
                 {
                     "response": "Sorry, something went wrong while processing your request. Please try again later.",
                     "state": get_user_current_state(username, session),
-                    "pending_transfer": username in pending_transfers,
+                    "pending_transfer": store.has_pending_transfer(username),
                     "queried_transactions": None,
                     "active_agent": None,
                     "language": effective_language,
@@ -623,7 +645,7 @@ async def chat_endpoint(
 
     if not client or fallback_to_simulation:
         sim_agent = None
-        had_pending_before = username in pending_transfers
+        had_pending_before = store.has_pending_transfer(username)
         user_msg = request.message.lower()
         response_text = ""
         
@@ -700,22 +722,26 @@ async def chat_endpoint(
             if len(matching_users) > 1:
                 # Put in pending state with resolution flag
                 approval_info = payment_auth.evaluate_approval(session, username, amount)
-                pending_transfers[username] = {
-                    "pending_id": secrets.token_urlsafe(16),
-                    "created_at": time.time(),
-                    "required": approval_info["required"],
-                    "reason": approval_info["reason"],
-                    "rolling_total": approval_info["rolling_total"],
-                    "face_only_max": approval_info["face_only_max"],
-                    "face_only_cap": approval_info["face_only_cap"],
-                    "pending_recipient_resolution": True,
-                    "amount": amount,
-                    "source_account": source,
-                    "possible_recipients": [{"username": u.username, "name": u.name} for u in matching_users],
-                    "attempts": 0,
-                    "face_failures": 0,
-                    "language": effective_language,
-                }
+                store.set_pending_transfer(
+                    username,
+                    {
+                        "pending_id": secrets.token_urlsafe(16),
+                        "created_at": time.time(),
+                        "required": approval_info["required"],
+                        "reason": approval_info["reason"],
+                        "rolling_total": approval_info["rolling_total"],
+                        "face_only_max": approval_info["face_only_max"],
+                        "face_only_cap": approval_info["face_only_cap"],
+                        "pending_recipient_resolution": True,
+                        "amount": amount,
+                        "source_account": source,
+                        "possible_recipients": [{"username": u.username, "name": u.name} for u in matching_users],
+                        "attempts": 0,
+                        "face_failures": 0,
+                        "language": effective_language,
+                    },
+                    ttl_seconds=payment_auth.PENDING_TRANSFER_TTL_SECONDS,
+                )
                 
                 options_str = " or ".join([f"{u.name} ({u.username})" for u in matching_users])
                 if "hi" in (effective_language or "").lower():
@@ -729,22 +755,26 @@ async def chat_endpoint(
                 
                 # Put in pending state
                 approval_info = payment_auth.evaluate_approval(session, username, amount)
-                pending_transfers[username] = {
-                    "pending_id": secrets.token_urlsafe(16),
-                    "created_at": time.time(),
-                    "required": approval_info["required"],
-                    "reason": approval_info["reason"],
-                    "rolling_total": approval_info["rolling_total"],
-                    "face_only_max": approval_info["face_only_max"],
-                    "face_only_cap": approval_info["face_only_cap"],
-                    "recipient_username": db_recipient.username,
-                    "recipient_name": db_recipient.name,
-                    "amount": amount,
-                    "source_account": source,
-                    "attempts": 0,
-                    "face_failures": 0,
-                    "language": effective_language,
-                }
+                store.set_pending_transfer(
+                    username,
+                    {
+                        "pending_id": secrets.token_urlsafe(16),
+                        "created_at": time.time(),
+                        "required": approval_info["required"],
+                        "reason": approval_info["reason"],
+                        "rolling_total": approval_info["rolling_total"],
+                        "face_only_max": approval_info["face_only_max"],
+                        "face_only_cap": approval_info["face_only_cap"],
+                        "recipient_username": db_recipient.username,
+                        "recipient_name": db_recipient.name,
+                        "amount": amount,
+                        "source_account": source,
+                        "attempts": 0,
+                        "face_failures": 0,
+                        "language": effective_language,
+                    },
+                    ttl_seconds=payment_auth.PENDING_TRANSFER_TTL_SECONDS,
+                )
                 
                 response_text = api_error_msg + get_simulation_message("transfer_pending", effective_language, amount=amount, recipient_name=db_recipient.name, source=source)
                 
@@ -853,14 +883,15 @@ async def chat_endpoint(
             else:
                 sim_agent = "Simulation (Support Specialist)"
 
-        if not had_pending_before and username in pending_transfers:
-            response_text = _build_new_pending_transfer_message(pending_transfers[username], effective_language)
+        pending_after = store.get_pending_transfer(username)
+        if not had_pending_before and pending_after is not None:
+            response_text = _build_new_pending_transfer_message(pending_after, effective_language)
 
         resp = _attach_pending_metadata(
             {
                 "response": response_text,
                 "state": get_user_current_state(username, session),
-                "pending_transfer": username in pending_transfers,
+                "pending_transfer": pending_after is not None,
                 "queried_transactions": queried_txs if is_tx_query else None,
                 "active_agent": sim_agent,
                 "language": effective_language,
@@ -885,7 +916,8 @@ async def approve_pending_transfer_with_face(
     if not user:
         raise HTTPException(status_code=404, detail="User not found.")
 
-    tx_info = pending_transfers.get(username)
+    store = get_state_store()
+    tx_info = store.get_pending_transfer(username)
     if not tx_info or tx_info.get("pending_id") != request.pending_id:
         raise HTTPException(status_code=404, detail="Pending transfer not found.")
 
@@ -893,7 +925,7 @@ async def approve_pending_transfer_with_face(
         raise HTTPException(status_code=400, detail="Please specify the transfer recipient first.")
 
     if _is_pending_expired(tx_info):
-        del pending_transfers[username]
+        store.delete_pending_transfer(username)
         raise HTTPException(status_code=410, detail="This transfer request expired. Please ask again.")
 
     amount = float(tx_info["amount"])
@@ -986,8 +1018,10 @@ async def approve_pending_transfer_with_face(
             )
             raise
 
-    # Single use: consume the pending transfer BEFORE executing the atomic debit
-    del pending_transfers[username]
+    # Single use: atomically claim the pending transfer BEFORE executing the debit
+    claimed = store.claim_pending_transfer(username, request.pending_id)
+    if not claimed:
+        raise HTTPException(status_code=404, detail="Pending transfer not found.")
     auth_method = required
 
     try:
@@ -1025,9 +1059,7 @@ async def approve_pending_transfer_with_face(
         source=source,
         new_balance=result["new_balance"],
     )
-    history = chat_histories.setdefault(username, [])
-    history.append(AIMessage(content=response_text))
-    chat_histories[username] = prune_chat_history(history)
+    store.append_chat_messages(username, AIMessage(content=response_text))
 
     payment_auth.log_payment_approval(
         username=username,
@@ -1061,17 +1093,15 @@ async def cancel_pending_transfer_endpoint(
     current_user: str = Depends(get_current_user),
 ):
     username = current_user.lower().strip()
-    tx_info = pending_transfers.get(username)
-    if not tx_info or tx_info.get("pending_id") != request.pending_id:
+    store = get_state_store()
+    tx_info = store.claim_pending_transfer(username, request.pending_id)
+    if not tx_info:
         raise HTTPException(status_code=404, detail="Pending transfer not found.")
 
     lang = tx_info.get("language") or "en-in"
-    del pending_transfers[username]
 
     msg = get_translated_message("transfer_cancelled", lang)
-    history = chat_histories.setdefault(username, [])
-    history.append(AIMessage(content=msg))
-    chat_histories[username] = prune_chat_history(history)
+    store.append_chat_messages(username, AIMessage(content=msg))
 
     return {
         "success": True,

@@ -14,6 +14,7 @@ from sqlmodel import Session, select
 import payment_auth
 from database import engine
 from models import UserTable, TransactionTable, FixedDepositTable
+from state_store import get_state_store
 from translations import get_translated_message
 from utils import is_mpin_locked, log_token_usage
 
@@ -34,14 +35,6 @@ current_user_var = contextvars.ContextVar("current_user", default=None)
 current_language_var = contextvars.ContextVar("current_language", default="en-in")
 # Context variable to hold transactions returned by the last query
 last_queried_transactions = contextvars.ContextVar("last_queried_transactions", default=None)
-
-# In-memory store for pending transactions
-# Key: username (str), Value: dict with keys: 'recipient_username', 'recipient_name', 'amount', 'source_account'
-pending_transfers = {}
-
-# In-memory store for chat histories
-# Key: username (str), Value: list of LangChain messages
-chat_histories = {}
 
 
 # --- Tools defined for Gemini API (Context Aware) ---
@@ -285,22 +278,26 @@ def send_money(recipient: str, amount: float, source_account: str = "savings") -
 
             # Store the transaction details in pending state
             approval_info = payment_auth.evaluate_approval(session, sender, amount)
-            pending_transfers[sender] = {
-                "pending_id": secrets.token_urlsafe(16),
-                "created_at": time.time(),
-                "required": approval_info["required"],
-                "reason": approval_info["reason"],
-                "rolling_total": approval_info["rolling_total"],
-                "face_only_max": approval_info["face_only_max"],
-                "face_only_cap": approval_info["face_only_cap"],
-                "recipient_username": db_recipient.username,
-                "recipient_name": db_recipient.name,
-                "amount": amount,
-                "source_account": source,
-                "attempts": 0,
-                "face_failures": 0,
-                "language": current_language_var.get(),
-            }
+            get_state_store().set_pending_transfer(
+                sender,
+                {
+                    "pending_id": secrets.token_urlsafe(16),
+                    "created_at": time.time(),
+                    "required": approval_info["required"],
+                    "reason": approval_info["reason"],
+                    "rolling_total": approval_info["rolling_total"],
+                    "face_only_max": approval_info["face_only_max"],
+                    "face_only_cap": approval_info["face_only_cap"],
+                    "recipient_username": db_recipient.username,
+                    "recipient_name": db_recipient.name,
+                    "amount": amount,
+                    "source_account": source,
+                    "attempts": 0,
+                    "face_failures": 0,
+                    "language": current_language_var.get(),
+                },
+                ttl_seconds=payment_auth.PENDING_TRANSFER_TTL_SECONDS,
+            )
 
             return f"PENDING_CONFIRMATION: A transfer of ₹{amount:.2f} to {db_recipient.name} from your {source} account is initiated. Please ask the user to state or enter their 4-digit MPIN for confirmation."
         except Exception as e:

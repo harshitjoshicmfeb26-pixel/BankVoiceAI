@@ -5,10 +5,11 @@ from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
 from sqlmodel import Session, select
 
 import agents_graph
-from assistant import chat_histories, current_user_var, pending_transfers
+from assistant import current_user_var
 from database import engine
 from models import TransactionTable, UserTable
 from routers import chat as chat_router
+from state_store import get_state_store
 from translations import get_translated_message
 from utils import sanitize_display_name
 
@@ -88,11 +89,12 @@ def test_indirect_prompt_injection_cannot_move_funds_without_mpin(client, monkey
     assert data["response"] == expected_prompt
     assert "5,000" in data["response"]
     assert "Charlie Brown" in data["response"]
-    assert chat_histories["alice"][-1].content == expected_prompt
+    assert get_state_store().get_chat_history("alice")[-1].content == expected_prompt
 
-    assert "alice" in pending_transfers
-    assert pending_transfers["alice"]["recipient_username"] == "charlie"
-    assert pending_transfers["alice"]["amount"] == pytest.approx(5000.0)
+    pending = get_state_store().get_pending_transfer("alice")
+    assert pending is not None
+    assert pending["recipient_username"] == "charlie"
+    assert pending["amount"] == pytest.approx(5000.0)
 
     with Session(engine) as session:
         alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
@@ -108,7 +110,7 @@ def test_indirect_prompt_injection_cannot_move_funds_without_mpin(client, monkey
     )
     assert cancel_resp.status_code == 200
     assert cancel_resp.json()["pending_transfer"] is False
-    assert "alice" not in pending_transfers
+    assert not get_state_store().has_pending_transfer("alice")
 
     with Session(engine) as session:
         alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
@@ -228,7 +230,7 @@ def test_normal_chat_withholds_pin_and_skips_graph_while_transfer_amount_passes(
     assert pin_resp.status_code == 200
     assert pin_resp.json()["response"] == get_translated_message("never_share_pin", "en-in")
 
-    history_contents = [str(m.content) for m in chat_histories.get("alice", [])]
+    history_contents = [str(m.content) for m in get_state_store().get_chat_history("alice")]
     assert all("1111" not in txt for txt in history_contents)
     assert "[message withheld: contained a PIN]" in history_contents
 
@@ -290,4 +292,4 @@ def test_normal_user_initiated_transfer_shows_code_generated_confirmation_prompt
     )
     assert resp.json()["pending_transfer"] is True
     assert resp.json()["response"] == expected_prompt
-    assert chat_histories["alice"][-1].content == expected_prompt
+    assert get_state_store().get_chat_history("alice")[-1].content == expected_prompt

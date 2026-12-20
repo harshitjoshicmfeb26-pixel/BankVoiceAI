@@ -7,10 +7,11 @@ from langgraph.errors import GraphRecursionError
 from sqlmodel import Session, select
 
 from agents_graph import tool_execution_node
-from assistant import chat_histories, current_user_var, pending_transfers, send_money
+from assistant import current_user_var, send_money
 from database import engine
 from models import UserTable
 from routers import chat as chat_router
+from state_store import get_state_store
 from utils import normalize_spoken_digits
 
 
@@ -21,10 +22,10 @@ def _login_alice(client) -> str:
 
 
 def _start_pending_alice_to_bob(amount: float = 100.0) -> None:
-    pending_transfers.clear()
+    get_state_store().delete_pending_transfer("alice")
     current_user_var.set("alice")
     msg = send_money(recipient="bob", amount=amount, source_account="savings")
-    assert "alice" in pending_transfers, f"Expected pending transfer, got: {msg}"
+    assert get_state_store().has_pending_transfer("alice"), f"Expected pending transfer, got: {msg}"
 
 
 @pytest.mark.parametrize("non_cancel_msg", ["Nora", "I know", "now"])
@@ -39,7 +40,7 @@ def test_pending_transfer_does_not_cancel_on_substring_words(client, non_cancel_
     )
     assert resp.status_code == 200
     assert resp.json()["pending_transfer"] is True
-    assert "alice" in pending_transfers
+    assert get_state_store().has_pending_transfer("alice")
 
 
 @pytest.mark.parametrize("cancel_msg", ["no", "cancel", "नको", "रद्द"])
@@ -54,7 +55,7 @@ def test_pending_transfer_cancels_on_whole_cancel_words(client, cancel_msg):
     )
     assert resp.status_code == 200
     assert resp.json()["pending_transfer"] is False
-    assert "alice" not in pending_transfers
+    assert not get_state_store().has_pending_transfer("alice")
 
 
 def test_mpin_precedes_cancel_when_both_present(client):
@@ -77,7 +78,7 @@ def test_mpin_precedes_cancel_when_both_present(client):
         assert alice.savings_balance == pytest.approx(5320.50)
         assert bob.savings_balance == pytest.approx(3300.00)
 
-    history_contents = [str(m.content) for m in chat_histories.get("alice", [])]
+    history_contents = [str(m.content) for m in get_state_store().get_chat_history("alice")]
     assert "[MPIN entered]" in history_contents
     assert all("1111" not in txt for txt in history_contents)
 
@@ -106,7 +107,7 @@ def test_spoken_digits_hindi_devanagari_and_english_confirm_transfer(client, spo
         assert alice.savings_balance == pytest.approx(5320.50)
         assert bob.savings_balance == pytest.approx(3300.00)
 
-    history_contents = [str(m.content) for m in chat_histories.get("alice", [])]
+    history_contents = [str(m.content) for m in get_state_store().get_chat_history("alice")]
     assert "[MPIN entered]" in history_contents
 
 
@@ -122,9 +123,10 @@ def test_simulation_mode_send_money_creates_pending_transfer_without_crash(clien
     data = resp.json()
     assert data["pending_transfer"] is True
     assert data["active_agent"] == "Simulation (Account Specialist)"
-    assert "alice" in pending_transfers
-    assert pending_transfers["alice"]["recipient_username"] == "bob"
-    assert pending_transfers["alice"]["amount"] == pytest.approx(100.0)
+    pending = get_state_store().get_pending_transfer("alice")
+    assert pending is not None
+    assert pending["recipient_username"] == "bob"
+    assert pending["amount"] == pytest.approx(100.0)
 
 
 def test_graph_recursion_error_returns_polite_reply_with_clean_history(client, monkeypatch):
@@ -148,9 +150,9 @@ def test_graph_recursion_error_returns_polite_reply_with_clean_history(client, m
     assert captured_config["config"] == {"recursion_limit": 12}
     assert "please rephrase" in data["response"].lower()
     assert data["pending_transfer"] is False
-    assert "alice" not in pending_transfers
+    assert not get_state_store().has_pending_transfer("alice")
 
-    history_contents = [str(m.content) for m in chat_histories.get("alice", [])]
+    history_contents = [str(m.content) for m in get_state_store().get_chat_history("alice")]
     assert history_contents == ["send 100 to bob", data["response"]]
 
     with Session(engine) as session:
@@ -179,7 +181,7 @@ def test_unexpected_value_error_does_not_fallback_to_simulation_and_logs(client,
     assert resp.status_code == 200
     data = resp.json()
     assert data["pending_transfer"] is False
-    assert "alice" not in pending_transfers
+    assert not get_state_store().has_pending_transfer("alice")
     assert "[simulation mode]" not in data["response"].lower()
     assert "internal secret bug" not in data["response"]
     assert any(rec.levelno >= logging.ERROR and rec.exc_info for rec in caplog.records)
