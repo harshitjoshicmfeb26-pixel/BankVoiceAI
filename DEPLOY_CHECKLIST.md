@@ -140,6 +140,38 @@ Runbook for the single future AWS EC2 deployment after all planned phases are me
   - Saying `"cancel"` (or Hindi/Marathi cancel words) while the modal is open cancels the payment (`POST /api/transfers/cancel` for chat; modal close + camera release for Quick Transfer).
   - MPIN-only fallback (`Use MPIN instead` or typed MPIN in chat) still completes transfers for any amount.
 
+### Phase 6 (`96ef01b..0856f68`, tag `v9-redis-audit`) — Redis State Store, Real Logout, Per-User Rate Limits, Append-Only Audit Log & Fail-Safe Voice Payments
+- **New / updated environment variable NAMES and code/compose defaults:**
+  - `REDIS_PASSWORD` — required in `.env.aws` (`docker-compose.yml` fails if unset; passed via `--requirepass` and `REDISCLI_AUTH` to the `redis` service)
+  - `REDIS_URL` — `docker-compose.yml` sets `redis://:${REDIS_PASSWORD}@redis:6379/0` on `app` (code default unset -> falls back to `InMemoryStateStore` with a WARNING if omitted; `state_store.py`)
+  - `REDIS_REQUIRED` — code default `true` when `REDIS_URL` is non-empty (`state_store.py`; fail-fast at startup if Redis `PING` fails unless explicitly `"false"`)
+  - `LOGIN_RATE_LIMIT_MAX` — code default `10` (`rate_limit.py`)
+  - `LOGIN_RATE_LIMIT_WINDOW_SECONDS` — code default `900` (`15` minutes; `rate_limit.py`)
+  - `FACE_LOGIN_RATE_LIMIT_MAX` — code default `10` (`rate_limit.py`)
+  - `FACE_LOGIN_RATE_LIMIT_WINDOW_SECONDS` — code default `900` (`15` minutes; `rate_limit.py`)
+  - `PAYMENT_APPROVAL_RATE_LIMIT_MAX` — code default `20` (`rate_limit.py`)
+  - `PAYMENT_APPROVAL_RATE_LIMIT_WINDOW_SECONDS` — code default `900` (`15` minutes; `rate_limit.py`)
+  - Frontend voice-confirmation timeout `VOICE_PAYMENT_CONFIRM_TIMEOUT_SECONDS = 15` and self-hearing guard `CONFIRM_ARM_DELAY_MS = 700` are fixed in `static/app.js` (not env vars).
+- **Automatic `init_db()` schema migrations (on `banking` PostgreSQL database):**
+  - Creates table `audit_event` (`id BIGSERIAL`, `created_at TIMESTAMPTZ`, `username`, `event_type`, `channel`, `client_ip`, `details JSONB`) with indexes `ix_audit_event_username_created_at` and `ix_audit_event_event_type_created_at`.
+  - Creates trigger function `prevent_audit_event_modification()` and trigger `trg_audit_event_append_only` (`BEFORE UPDATE OR DELETE ON audit_event`) so `UPDATE` and `DELETE` raise an error.
+- **`deploy/` & compose changes & service reloads:**
+  - `docker-compose.yml` adds service `redis` (pinned image `redis:7.4-alpine`, password via `REDIS_PASSWORD`, `--appendonly yes`, `--maxmemory 128mb`, `--maxmemory-policy volatile-lru`, volume `redis_data` at `/data`, no published ports, healthcheck running `redis-cli ping` with `REDISCLI_AUTH`).
+  - `app` now has `depends_on` -> `redis` (`condition: service_healthy`). Rebuild and start the full stack with `docker compose --env-file .env.aws up -d --build`.
+  - Update `.env.aws` from `.env.aws.template` to include `REDIS_PASSWORD` and `REDIS_URL`.
+- **Dependencies:**
+  - `requirements.txt`: added `redis==8.2.1`
+  - `requirements-dev.txt`: added `fakeredis==2.41.0` (test/dev only)
+- **One-off post-deploy session & data notes:**
+  - **Every user must log in again once after deploying:** JWTs now require a unique `jti` checked against Redis revocation; pre-Phase-6 tokens without `jti` are rejected with `401`.
+  - **Audit retention policy:** `audit_event` grows continuously and is never pruned or deleted by the application; define an archival/retention policy (database-level maintenance) before real customers use the system.
+- **Phase-specific smoke tests:**
+  - Start a voice transfer (creates pending transfer in Redis), restart the `app` container (`docker compose --env-file .env.aws restart app`), and confirm the pending transfer still exists and can be approved afterwards.
+  - Call `POST /api/logout` (or click Logout), then reuse the same JWT on `GET /api/state` and confirm it returns `401`.
+  - Send 10+ wrong-password `POST /api/login` attempts for a user and confirm subsequent attempts return `429` with a `Retry-After` header.
+  - Attempt `UPDATE audit_event SET event_type='x' WHERE id=(SELECT max(id) FROM audit_event)` in PostgreSQL and confirm the trigger raises an exception.
+  - Voice payment fail-safe checks: silence after opening cue cancels via `POST /api/transfers/cancel` after 15 seconds; saying `"yes"`/`"haan"`/`"ho"` approves (with neutral default speech cues `"Please check the screen."` / `"Payment done."`); saying `"no"`/`"cancel"` cancels immediately; Quick Transfer still completes with its 3-second countdown.
+
 ---
 
 ## 3. Phase 4 Data Steps (Run in Exact Order)
@@ -257,7 +289,7 @@ docker compose --env-file .env.aws up -d app
 
 ---
 
-## 6. Template for Future Phases (Copy for Phases 6–8)
+## 6. Template for Future Phases (Copy for Phases 7–8)
 
 ```markdown
 ### Phase X (`<prev-tag-or-sha>..<merge-sha>`, tag `<tag-name>`) — <Short Phase Title>
