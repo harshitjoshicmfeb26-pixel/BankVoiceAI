@@ -289,3 +289,69 @@ def test_approve_face_requires_confirmed_true(client, monkeypatch):
     assert false_confirm.status_code == 400
     assert false_confirm.json()["detail"] == "Confirmation required."
     assert get_state_store().has_pending_transfer("alice")
+
+
+def test_spoken_payment_cues_never_contain_confirm_words_and_private_cues_omit_details():
+    import pathlib
+    import re
+
+    app_js = pathlib.Path("static/app.js").read_text(encoding="utf-8")
+
+    # Verify required constants exist
+    assert "VOICE_PAYMENT_CONFIRM_TIMEOUT_SECONDS = 15;" in app_js
+    assert "CONFIRM_ARM_DELAY_MS = 700;" in app_js
+
+    # Parse confirm patterns directly from static/app.js
+    m_phrase = re.search(r"_MODAL_CONFIRM_PHRASE_RE\s*=\s*/(.+?)/i;", app_js)
+    m_word = re.search(r"_MODAL_CONFIRM_WORD_RE\s*=\s*/(.+?)/i;", app_js)
+    m_indic_phrases = re.search(r"_MODAL_CONFIRM_INDIC_PHRASES\s*=\s*\[(.*?)\];", app_js, re.S)
+    m_indic_words = re.search(r"_MODAL_CONFIRM_INDIC_WORDS\s*=\s*\[(.*?)\];", app_js, re.S)
+    assert m_phrase and m_word and m_indic_phrases and m_indic_words
+
+    confirm_phrase_re = re.compile(m_phrase.group(1), re.I)
+    confirm_word_re = re.compile(m_word.group(1), re.I)
+    indic_phrases = re.findall(r"'([^']+)'", m_indic_phrases.group(1))
+    indic_words = set(re.findall(r"'([^']+)'", m_indic_words.group(1)))
+
+    cue_keys = [
+        "pm-cue-open-private",
+        "pm-cue-done-private",
+        "pm-cue-cancelled-private",
+        "pm-cue-open-aloud",
+        "pm-done-summary",
+        "pm-no-confirmation",
+    ]
+    private_keys = {"pm-cue-open-private", "pm-cue-done-private", "pm-cue-cancelled-private"}
+
+    langs = ["en-IN", "hi-IN", "mr-IN"]
+    for idx, lang in enumerate(langs):
+        next_lang = langs[idx + 1] if idx + 1 < len(langs) else None
+        start = app_js.index(f"'{lang}': {{")
+        end = app_js.index(f"'{next_lang}': {{") if next_lang else app_js.index("function getPaymentText")
+        block = app_js[start:end]
+
+        for key in cue_keys:
+            km = re.search(rf"'{re.escape(key)}':\s*'([^']*)'", block)
+            assert km is not None, f"Missing {key} for {lang}"
+            template = km.group(1)
+
+            if key in private_keys:
+                assert "{amount}" not in template and "{recipient}" not in template, (
+                    f"Private cue {key} ({lang}) must not include amount or recipient: {template}"
+                )
+
+            sample = template.replace("{amount}", "200").replace("{recipient}", "Alice Smith")
+            lowered = sample.lower()
+            assert not confirm_phrase_re.search(lowered), (
+                f"Spoken cue {key} ({lang}) matched confirm phrase regex: {sample}"
+            )
+            assert not confirm_word_re.search(lowered), (
+                f"Spoken cue {key} ({lang}) matched confirm word regex: {sample}"
+            )
+            for p in indic_phrases:
+                assert p not in lowered, f"Spoken cue {key} ({lang}) contained '{p}': {sample}"
+            tokens = [t for t in re.split(r"[\s,।!?.]+", lowered) if t]
+            bad_tokens = [t for t in tokens if t in indic_words]
+            assert not bad_tokens, (
+                f"Spoken cue {key} ({lang}) contained Indic confirm word(s) {bad_tokens}: {sample}"
+            )

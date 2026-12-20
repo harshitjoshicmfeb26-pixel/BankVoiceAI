@@ -213,7 +213,8 @@ const elementSelectors = {
     '#payment-face-approve-btn': 'payment-approve-btn',
     '#payment-face-try-again-btn': 'payment-try-again-btn',
     '#payment-face-mpin-fallback-btn': 'payment-use-mpin-btn',
-    '#payment-face-cancel-btn': 'payment-cancel-btn'
+    '#payment-face-cancel-btn': 'payment-cancel-btn',
+    '#text-read-payment-details': 'setting-read-payment-details'
 };
 
 const placeholderSelectors = {
@@ -339,7 +340,7 @@ const translations = {
         'payment-try-again-btn': '<i class="fa-solid fa-rotate-right"></i> Try again',
         'payment-use-mpin-btn': 'Use MPIN instead',
         'payment-cancel-btn': 'Cancel',
-        'pm-summary': 'Rs {amount} to {recipient}',
+        'pm-summary': 'Rs {amount} -> {recipient}',
         'pm-starting-camera': 'Starting camera...',
         'pm-hold-still': 'Verifying your face... Please hold still.',
         'pm-enter-mpin-first': 'Enter your MPIN, then look at the camera',
@@ -354,10 +355,16 @@ const translations = {
         'pm-reason-over-rolling-cap': 'MPIN needed: you have used Rs {rolling_total} of your Rs {face_only_cap} face-only limit in the last 24 hours.',
         'pm-countdown': 'Approving Rs {amount} to {recipient} in {seconds}...',
         'pm-done-summary': 'Done. Rs {amount} sent to {recipient}.',
-        'pm-cancelled-retry': 'Cancelled. Please say the amount again.',
-        'pm-confirm-prompt': 'Rs {amount} to {recipient}. Say yes to confirm.',
-        'pm-say-yes-status': 'Say "Yes" or click Approve to confirm. Say "Cancel" to stop.',
-        'pm-no-confirmation': 'No confirmation received. Payment cancelled.'
+        'pm-screen-sent': 'Rs {amount} sent to {recipient}.',
+        'pm-cancelled-retry': 'Cancelled.',
+        'pm-cue-open-private': 'Please check the screen.',
+        'pm-cue-done-private': 'Payment done.',
+        'pm-cue-cancelled-private': 'Cancelled.',
+        'pm-cue-open-aloud': 'Rs {amount} to {recipient}. Shall I send it?',
+        'pm-say-yes-status': 'Say yes / haan / ho to send, or no to cancel.',
+        'pm-listening-prefix': 'Listening...',
+        'pm-no-confirmation': 'No confirmation received. Payment cancelled.',
+        'setting-read-payment-details': 'Read payment details aloud'
     },
     'hi-IN': {
         'tab-login-btn': 'सुरक्षित लॉगिन',
@@ -463,7 +470,7 @@ const translations = {
         'payment-try-again-btn': '<i class="fa-solid fa-rotate-right"></i> फिर से प्रयास करें',
         'payment-use-mpin-btn': 'इसके बजाय MPIN उपयोग करें',
         'payment-cancel-btn': 'रद्द करें',
-        'pm-summary': '{recipient} को Rs {amount}',
+        'pm-summary': 'Rs {amount} -> {recipient}',
         'pm-starting-camera': 'कैमरा शुरू हो रहा है...',
         'pm-hold-still': 'चेहरे की पुष्टि हो रही है... कृपया स्थिर रहें।',
         'pm-enter-mpin-first': 'अपना MPIN दर्ज करें, फिर कैमरे की ओर देखें',
@@ -477,11 +484,17 @@ const translations = {
         'pm-reason-over-per-tx': 'Rs {face_only_max} से अधिक के भुगतान के लिए MPIN आवश्यक है।',
         'pm-reason-over-rolling-cap': 'MPIN आवश्यक है: आपने पिछले 24 घंटों में अपनी Rs {face_only_cap} की फेस-ओनली सीमा में से Rs {rolling_total} का उपयोग किया है।',
         'pm-countdown': '{recipient} को Rs {amount} की स्वीकृति {seconds} सेकंड में...',
-        'pm-done-summary': 'हो गया। {recipient} को Rs {amount} भेजे गए।',
-        'pm-cancelled-retry': 'रद्द कर दिया गया। कृपया राशि फिर से बोलें।',
-        'pm-confirm-prompt': '{recipient} को Rs {amount}। पुष्टि करने के लिए हां बोलें।',
-        'pm-say-yes-status': 'पुष्टि करने के लिए "हां" बोलें या स्वीकृत पर क्लिक करें। रोकने के लिए "रद्द" बोलें।',
-        'pm-no-confirmation': 'कोई पुष्टि प्राप्त नहीं हुई। भुगतान रद्द कर दिया गया।'
+        'pm-done-summary': 'पूर्ण। {recipient} को Rs {amount} भेजे गए।',
+        'pm-screen-sent': '{recipient} को Rs {amount} भेजे गए।',
+        'pm-cancelled-retry': 'रद्द कर दिया गया।',
+        'pm-cue-open-private': 'कृपया स्क्रीन देखें।',
+        'pm-cue-done-private': 'भुगतान पूरा हुआ।',
+        'pm-cue-cancelled-private': 'रद्द कर दिया गया।',
+        'pm-cue-open-aloud': '{recipient} को Rs {amount} भेजूं?',
+        'pm-say-yes-status': 'भेजने के लिए yes / हां / हो बोलें, या रद्द करने के लिए नहीं बोलें।',
+        'pm-listening-prefix': 'सुन रहा हूँ...',
+        'pm-no-confirmation': 'कोई पुष्टि प्राप्त नहीं हुई। भुगतान रद्द कर दिया गया।',
+        'setting-read-payment-details': 'भुगतान विवरण बोलकर सुनाएं'
     },
     'mr-IN': {
         'tab-login-btn': 'सुरक्षित लॉगिन',
@@ -587,7 +600,7 @@ const translations = {
         'payment-try-again-btn': '<i class="fa-solid fa-rotate-right"></i> पुन्हा प्रयत्न करा',
         'payment-use-mpin-btn': 'त्याऐवजी MPIN वापरा',
         'payment-cancel-btn': 'रद्द करा',
-        'pm-summary': '{recipient} यांना Rs {amount}',
+        'pm-summary': 'Rs {amount} -> {recipient}',
         'pm-starting-camera': 'कॅमेरा सुरू होत आहे...',
         'pm-hold-still': 'चेहऱ्याची पडताळणी सुरू आहे... कृपया स्थिर राहा.',
         'pm-enter-mpin-first': 'तुमचा MPIN टाका, आणि नंतर कॅमेऱ्याकडे पहा',
@@ -601,11 +614,17 @@ const translations = {
         'pm-reason-over-per-tx': 'Rs {face_only_max} पेक्षा जास्त रकमेच्या पेमेंटसाठी MPIN आवश्यक आहे.',
         'pm-reason-over-rolling-cap': 'MPIN आवश्यक आहे: तुम्ही गेल्या 24 तासांत तुमच्या Rs {face_only_cap} च्या फेस-ओनली मर्यादेपैकी Rs {rolling_total} वापरले आहेत.',
         'pm-countdown': '{recipient} यांना Rs {amount} मंजूर होत आहेत ({seconds})...',
-        'pm-done-summary': 'झाले. {recipient} यांना Rs {amount} पाठवले.',
-        'pm-cancelled-retry': 'रद्द केले. कृपया रक्कम पुन्हा सांगा.',
-        'pm-confirm-prompt': '{recipient} यांना Rs {amount}. पुष्टी करण्यासाठी होय म्हणा.',
-        'pm-say-yes-status': 'पुष्टी करण्यासाठी "होय" म्हणा किंवा मंजूर वर क्लिक करा. थांबवण्यासाठी "रद्द" म्हणा.',
-        'pm-no-confirmation': 'कोणतीही पुष्टी मिळाली नाही. पेमेंट रद्द केले.'
+        'pm-done-summary': 'पूर्ण झाले. {recipient} यांना Rs {amount} पाठवले.',
+        'pm-screen-sent': '{recipient} यांना Rs {amount} पाठवले.',
+        'pm-cancelled-retry': 'रद्द केले.',
+        'pm-cue-open-private': 'कृपया स्क्रीन पहा.',
+        'pm-cue-done-private': 'पेमेंट पूर्ण झाले.',
+        'pm-cue-cancelled-private': 'रद्द केले.',
+        'pm-cue-open-aloud': '{recipient} यांना Rs {amount} पाठवू का?',
+        'pm-say-yes-status': 'पाठवण्यासाठी yes / हां / हो बोला, किंवा रद्द करण्यासाठी नाही बोला.',
+        'pm-listening-prefix': 'ऐकत आहे...',
+        'pm-no-confirmation': 'कोणतीही पुष्टी मिळाली नाही. पेमेंट रद्द केले.',
+        'setting-read-payment-details': 'पेमेंट तपशील मोठ्याने वाचून दाखवा'
     }
 };
 
@@ -843,15 +862,23 @@ if (SpeechRecognition) {
                         alts.push(res[aIdx].transcript);
                     }
                 }
-                debugSpeechLog('modal recognition result', { isFinal: res.isFinal, alts });
+                debugSpeechLog('modal recognition result', {
+                    isFinal: res.isFinal,
+                    armed: paymentModalConfirmArmed,
+                    speaking: ('speechSynthesis' in window && window.speechSynthesis.speaking),
+                    alts
+                });
                 if (!paymentModalState || paymentModalInFlight) return;
-                if (alts.some(alt => isModalStopTranscript(alt, paymentModalState.amount))) {
+                if (alts.some(alt => !matchesAppSpokenText(alt) && isModalStopTranscript(alt, paymentModalState.amount))) {
                     handlePaymentModalCancel({ spokenStop: true });
                     return;
                 }
+                const ttsSpeaking = ('speechSynthesis' in window && window.speechSynthesis.speaking);
                 if (
                     res.isFinal &&
                     paymentModalState.required === 'face' &&
+                    paymentModalConfirmArmed &&
+                    !ttsSpeaking &&
                     !paymentModalConfirmed &&
                     alts.some(alt => isModalConfirmTranscript(alt))
                 ) {
@@ -1025,6 +1052,7 @@ function speakText(text, onFinished = null) {
     if (targetVoice) utterance.voice = targetVoice;
 
     let done = false;
+    currentSpokenCueNormalized = cleanText.toLowerCase().trim();
     const finishOnce = () => {
         if (done) return;
         done = true;
@@ -1797,12 +1825,13 @@ async function handleUserSpeech(text) {
                 recipientName: pendingSummary.recipientName,
                 deferCountdown: true
             });
-            const spokenPrompt = (data.required_approval === 'face')
-                ? getPaymentText('pm-confirm-prompt', {
+            const readAloud = isReadPaymentDetailsAloudEnabled();
+            const spokenPrompt = readAloud
+                ? getPaymentText('pm-cue-open-aloud', {
                     amount: formatPaymentAmountDisplay(pendingSummary.amount),
                     recipient: pendingSummary.recipientName
                 })
-                : data.response;
+                : getPaymentText('pm-cue-open-private');
             speakText(spokenPrompt, () => {
                 onPaymentPromptSpoken();
             });
@@ -2618,9 +2647,36 @@ if (resetVoiceForm) {
     });
 }
 
+const READ_PAYMENT_DETAILS_STORAGE_KEY = 'readPaymentDetailsAloud';
+
+function isReadPaymentDetailsAloudEnabled() {
+    try {
+        return localStorage.getItem(READ_PAYMENT_DETAILS_STORAGE_KEY) === 'true';
+    } catch (_) {
+        return false;
+    }
+}
+
 // Toggle settings dropdown
 const settingsBtn = document.getElementById('settings-btn');
 const settingsDropdown = document.getElementById('settings-dropdown');
+const readPaymentDetailsCheckbox = document.getElementById('setting-read-payment-details');
+const readPaymentDetailsLabel = document.getElementById('lbl-setting-read-payment-details');
+
+if (readPaymentDetailsCheckbox) {
+    readPaymentDetailsCheckbox.checked = isReadPaymentDetailsAloudEnabled();
+    readPaymentDetailsCheckbox.addEventListener('change', (e) => {
+        e.stopPropagation();
+        try {
+            localStorage.setItem(READ_PAYMENT_DETAILS_STORAGE_KEY, readPaymentDetailsCheckbox.checked ? 'true' : 'false');
+        } catch (_) {}
+    });
+}
+if (readPaymentDetailsLabel) {
+    readPaymentDetailsLabel.addEventListener('click', (e) => {
+        e.stopPropagation();
+    });
+}
 
 if (settingsBtn && settingsDropdown) {
     settingsBtn.addEventListener('click', (e) => {
@@ -3958,28 +4014,54 @@ const paymentFaceApproveBtn = document.getElementById('payment-face-approve-btn'
 
 const QUICK_TRANSFER_COUNTDOWN_SECONDS = 3;
 const VOICE_PAYMENT_CONFIRM_TIMEOUT_SECONDS = 15;
+const CONFIRM_ARM_DELAY_MS = 700;
 
 let paymentModalState = null;
 let paymentModalStream = null;
 let paymentModalCountdownTimer = null;
 let paymentModalConfirmTimeoutTimer = null;
+let paymentModalArmTimer = null;
 let paymentModalCameraReady = false;
 let paymentModalPromptFinished = true;
 let paymentModalCaptureCancelled = false;
 let paymentModalInFlight = false;
 let paymentModalConfirmed = false;
+let paymentModalConfirmArmed = false;
+let currentSpokenCueNormalized = '';
 let modalRecognitionRestartTimer = null;
 
 const _MODAL_STOP_EN_RE = /\b(cancel|abort|stop|no|nope|wrong|galat|not|nahin|nahi|nako|ruko|thamba|thamb)\b/i;
 const _MODAL_STOP_INDIC_WORDS = [
     'रद्द', 'नहीं', 'नही', 'मत', 'नको', 'नाही', 'गलत', 'रुको', 'थांबा', 'थांब', 'कैंसल', 'कॅन्सल'
 ];
-const _MODAL_CONFIRM_PHRASE_RE = /\b(?:ji\s+haan|theek\s+hai|thik\s+hai)\b/i;
-const _MODAL_CONFIRM_WORD_RE = /\b(yes|yeah|yep|confirm|confirmed|ok|okay|haan|ha|han|ho|hoy|chalel)\b/i;
-const _MODAL_CONFIRM_INDIC_PHRASES = ['जी हां', 'जी हाँ', 'ठीक है'];
-const _MODAL_CONFIRM_INDIC_WORDS = [
-    'हां', 'हाँ', 'हो', 'होय', 'चालेल', 'कन्फर्म', 'ओके', 'यस'
+const _MODAL_CONFIRM_PHRASE_RE = /\b(?:ji\s+haan|theek\s+hai(?:\s+bhejo)?|thik\s+hai(?:\s+bhejo)?|haan\s+kar\s*do|haan\s+bhejo|kar\s+do|bhej\s+do|ho\s+kara)\b/i;
+const _MODAL_CONFIRM_WORD_RE = /\b(yes|yeah|yep|confirm|confirmed|ok|okay|haan|ha|han|ho|hoy|chalel|kardo|bhejdo|pathva|pathwa)\b/i;
+const _MODAL_CONFIRM_INDIC_PHRASES = [
+    'जी हां', 'जी हाँ', 'ठीक है', 'ठीक है भेजो',
+    'हां कर दो', 'हाँ कर दो', 'हां करदो', 'हाँ करदो',
+    'कर दो', 'भेज दो', 'हां भेजो', 'हाँ भेजो', 'हो करा'
 ];
+const _MODAL_CONFIRM_INDIC_WORDS = [
+    'हां', 'हाँ', 'हो', 'होय', 'चालेल', 'कन्फर्म', 'ओके', 'यस',
+    'करदो', 'भेजदो', 'पाठवा'
+];
+
+function matchesAppSpokenText(transcript) {
+    if (!currentSpokenCueNormalized) return false;
+    const ttsActive = ('speechSynthesis' in window && window.speechSynthesis.speaking) || !paymentModalConfirmArmed;
+    if (!ttsActive) return false;
+    const normAlt = String(transcript || '')
+        .toLowerCase()
+        .replace(/[.,!?।:;'"()-]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    const normCue = currentSpokenCueNormalized
+        .replace(/[.,!?।:;'"()-]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    if (!normAlt || normAlt.length < 6) return false;
+    return normCue.includes(normAlt) || normAlt.includes(normCue);
+}
 const _MODAL_DEVANAGARI_DIGITS_MAP = {
     '०': '0', '१': '1', '२': '2', '३': '3', '४': '4',
     '५': '5', '६': '6', '७': '7', '८': '8', '९': '9'
@@ -4089,6 +4171,61 @@ function clearPaymentModalConfirmTimeout() {
         clearTimeout(paymentModalConfirmTimeoutTimer);
         paymentModalConfirmTimeoutTimer = null;
     }
+}
+
+function clearPaymentModalArmTimer() {
+    if (paymentModalArmTimer) {
+        clearTimeout(paymentModalArmTimer);
+        paymentModalArmTimer = null;
+    }
+}
+
+function updatePaymentModalWaitingStatus() {
+    if (!paymentModalState || !paymentModalCameraReady || paymentModalInFlight || paymentModalState.mode !== 'chat') {
+        return;
+    }
+    if (paymentFaceStatus) {
+        if (paymentModalState.required === 'face+mpin') {
+            paymentFaceStatus.textContent = getPaymentText('pm-enter-mpin-first');
+            paymentFaceStatus.className = paymentModalConfirmArmed ? 'face-login-status processing' : 'face-login-status';
+        } else {
+            const hint = getPaymentText('pm-say-yes-status');
+            paymentFaceStatus.textContent = paymentModalConfirmArmed
+                ? `${getPaymentText('pm-listening-prefix')} ${hint}`
+                : hint;
+            paymentFaceStatus.className = paymentModalConfirmArmed ? 'face-login-status processing' : 'face-login-status';
+        }
+    }
+}
+
+function armPaymentConfirmation() {
+    clearPaymentModalArmTimer();
+    if (!paymentModalState || paymentModalState.mode !== 'chat' || paymentModalInFlight) {
+        return;
+    }
+    if ('speechSynthesis' in window && window.speechSynthesis.speaking) {
+        paymentModalArmTimer = setTimeout(armPaymentConfirmation, 150);
+        return;
+    }
+    paymentModalConfirmArmed = true;
+    currentSpokenCueNormalized = '';
+    updatePaymentModalWaitingStatus();
+    if (!paymentModalConfirmed) {
+        startPaymentModalConfirmTimeout();
+    }
+}
+
+function scheduleArmPaymentConfirmation() {
+    clearPaymentModalArmTimer();
+    paymentModalConfirmArmed = false;
+    updatePaymentModalWaitingStatus();
+    if (!paymentModalState || paymentModalState.mode !== 'chat' || paymentModalInFlight) {
+        return;
+    }
+    paymentModalArmTimer = setTimeout(() => {
+        paymentModalArmTimer = null;
+        armPaymentConfirmation();
+    }, CONFIRM_ARM_DELAY_MS);
 }
 
 function startPaymentModalConfirmTimeout() {
@@ -4205,6 +4342,7 @@ function stopPaymentModalCamera(markCancelled = true) {
 }
 
 function closePaymentFaceModal() {
+    clearPaymentModalArmTimer();
     clearPaymentModalConfirmTimeout();
     stopModalCancelRecognition();
     stopPaymentModalCamera(true);
@@ -4226,6 +4364,7 @@ function closePaymentFaceModal() {
     paymentModalState = null;
     paymentModalInFlight = false;
     paymentModalConfirmed = false;
+    paymentModalConfirmArmed = false;
     paymentModalPromptFinished = true;
     setPaymentActionButtonsDisabled(false);
     if (paymentFaceModal) paymentFaceModal.classList.add('hidden');
@@ -4235,6 +4374,7 @@ function confirmAndCaptureChatPayment() {
     if (!paymentModalState || paymentModalInFlight) return;
     paymentModalConfirmed = true;
     paymentModalPromptFinished = true;
+    clearPaymentModalArmTimer();
     clearPaymentModalConfirmTimeout();
     if ('speechSynthesis' in window) {
         window.speechSynthesis.cancel();
@@ -4257,7 +4397,7 @@ function startPaymentModalCountdown() {
     clearPaymentModalCountdown();
 
     if (paymentModalAmountHero) {
-        paymentModalAmountHero.textContent = `₹${formatPaymentAmountDisplay(paymentModalState.amount)}`;
+        paymentModalAmountHero.textContent = `Rs ${formatPaymentAmountDisplay(paymentModalState.amount)} -> ${paymentModalState.recipientName}`;
         paymentModalAmountHero.classList.remove('hidden');
     }
 
@@ -4302,17 +4442,9 @@ function maybeBeginCountdownOrPromptMpin() {
             captureAndSubmitPaymentModal({ confirmed: true });
             return;
         }
-        if (paymentModalState.required === 'face+mpin') {
-            if (paymentFaceStatus) {
-                paymentFaceStatus.textContent = getPaymentText('pm-enter-mpin-first');
-                paymentFaceStatus.className = 'face-login-status';
-            }
-            if (paymentFaceMpinInput) paymentFaceMpinInput.focus();
-        } else {
-            if (paymentFaceStatus) {
-                paymentFaceStatus.textContent = getPaymentText('pm-say-yes-status');
-                paymentFaceStatus.className = 'face-login-status processing';
-            }
+        updatePaymentModalWaitingStatus();
+        if (paymentModalState.required === 'face+mpin' && paymentFaceMpinInput) {
+            paymentFaceMpinInput.focus();
         }
         return;
     }
@@ -4340,11 +4472,11 @@ function onPaymentPromptSpoken() {
     paymentModalPromptFinished = true;
     startModalCancelRecognition();
     if (paymentModalState.mode === 'chat') {
-        if (!paymentModalConfirmed) {
-            startPaymentModalConfirmTimeout();
-        }
         if (paymentModalCameraReady) {
             maybeBeginCountdownOrPromptMpin();
+        }
+        if (!paymentModalConfirmed) {
+            scheduleArmPaymentConfirmation();
         }
     } else {
         maybeBeginCountdownOrPromptMpin();
@@ -4591,10 +4723,15 @@ async function captureAndSubmitPaymentModal(options = {}) {
 
         const data = await response.json();
         const mode = requestState.mode;
-        const doneVoiceText = getPaymentText('pm-done-summary', {
-            amount: formatPaymentAmountDisplay(requestState.amount),
-            recipient: requestState.recipientName || ''
+        const formattedAmt = formatPaymentAmountDisplay(requestState.amount);
+        const recName = requestState.recipientName || '';
+        const screenSentText = getPaymentText('pm-screen-sent', {
+            amount: formattedAmt,
+            recipient: recName
         });
+        const doneVoiceText = isReadPaymentDetailsAloudEnabled()
+            ? getPaymentText('pm-done-summary', { amount: formattedAmt, recipient: recName })
+            : getPaymentText('pm-cue-done-private');
         closePaymentFaceModal();
 
         if ('speechSynthesis' in window) {
@@ -4602,7 +4739,7 @@ async function captureAndSubmitPaymentModal(options = {}) {
         }
 
         if (mode === 'chat') {
-            appendAssistantChatMessage(data.response, data.active_agent);
+            appendAssistantChatMessage(`${screenSentText} ${data.response || ''}`.trim(), data.active_agent);
             const tPerf = performance.now();
             updateDashboard(data.state);
             logPerfMetric('recent_transactions_refresh', performance.now() - tPerf);
@@ -4610,7 +4747,7 @@ async function captureAndSubmitPaymentModal(options = {}) {
             if (mpinInputWrapper) mpinInputWrapper.classList.add('hidden');
             if (typeMpinInput) typeMpinInput.value = '';
         } else {
-            alert(data.message || "Payment completed successfully!");
+            alert(screenSentText || data.message || "Payment completed successfully!");
             speakText(doneVoiceText);
             const amtInput = document.getElementById('payment-amount');
             const recInput = document.getElementById('payment-recipient');
@@ -4636,7 +4773,7 @@ async function captureAndSubmitPaymentModal(options = {}) {
         if (shouldRestartAfterFailure && paymentModalState) {
             if (paymentModalState.mode === 'chat') {
                 paymentModalConfirmed = false;
-                startPaymentModalConfirmTimeout();
+                scheduleArmPaymentConfirmation();
             }
             startModalCancelRecognition();
         }
@@ -4663,7 +4800,7 @@ async function openPaymentFaceModal(config) {
     paymentModalPromptFinished = !config.deferCountdown;
 
     if (paymentModalAmountHero) {
-        paymentModalAmountHero.textContent = `₹${formatPaymentAmountDisplay(paymentModalState.amount)}`;
+        paymentModalAmountHero.textContent = `Rs ${formatPaymentAmountDisplay(paymentModalState.amount)} -> ${paymentModalState.recipientName}`;
         paymentModalAmountHero.classList.remove('hidden');
     }
 
@@ -4712,7 +4849,7 @@ async function openPaymentFaceModal(config) {
     paymentFaceModal.classList.remove('hidden');
     startModalCancelRecognition();
     if (paymentModalState.mode === 'chat' && !config.deferCountdown) {
-        startPaymentModalConfirmTimeout();
+        scheduleArmPaymentConfirmation();
     }
     await startPaymentModalCamera();
 }
@@ -4758,7 +4895,7 @@ if (paymentFaceTryAgainBtn) {
         paymentModalPromptFinished = true;
         if (paymentModalState.mode === 'chat') {
             paymentModalConfirmed = false;
-            startPaymentModalConfirmTimeout();
+            scheduleArmPaymentConfirmation();
         }
         await startPaymentModalCamera();
     });
@@ -4781,9 +4918,9 @@ async function handlePaymentModalCancel(options = {}) {
         window.speechSynthesis.cancel();
     }
 
-    const customReplyKey = timedOut
+    const spokenKey = timedOut
         ? 'pm-no-confirmation'
-        : (spokenStop ? 'pm-cancelled-retry' : null);
+        : 'pm-cue-cancelled-private';
 
     if (mode === 'chat') {
         if (mpinInputWrapper) mpinInputWrapper.classList.add('hidden');
@@ -4800,19 +4937,19 @@ async function handlePaymentModalCancel(options = {}) {
                 }
                 if (resp.ok) {
                     const data = await resp.json();
-                    const replyMsg = customReplyKey
-                        ? getPaymentText(customReplyKey)
-                        : (data.response || 'Transfer cancelled.');
-                    appendAssistantChatMessage(replyMsg);
+                    const screenMsg = timedOut
+                        ? getPaymentText('pm-no-confirmation')
+                        : (spokenStop ? getPaymentText('pm-cue-cancelled-private') : (data.response || getPaymentText('pm-cue-cancelled-private')));
+                    appendAssistantChatMessage(screenMsg);
                     if (data.state) updateDashboard(data.state);
-                    speakText(replyMsg);
+                    speakText(getPaymentText(spokenKey));
                     return;
                 }
             } catch (_) {}
         }
     }
-    if (customReplyKey) {
-        speakText(getPaymentText(customReplyKey));
+    if (spokenStop || timedOut) {
+        speakText(getPaymentText(spokenKey));
     }
 }
 
