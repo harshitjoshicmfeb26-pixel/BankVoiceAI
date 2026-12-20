@@ -129,7 +129,7 @@ def clean_test_state():
     get_state_store().clear_all()
 
     with engine.begin() as conn:
-        conn.execute(text('TRUNCATE TABLE transaction, fixed_deposit, "user" RESTART IDENTITY CASCADE'))
+        conn.execute(text('TRUNCATE TABLE audit_event, transaction, fixed_deposit, "user" RESTART IDENTITY CASCADE'))
     init_db()
 
     yield

@@ -352,7 +352,8 @@ const translations = {
         'pm-mpin-fallback-notice': 'Please enter your 4-digit MPIN to complete this transfer.',
         'pm-reason-over-per-tx': 'MPIN needed for payments above Rs {face_only_max}.',
         'pm-reason-over-rolling-cap': 'MPIN needed: you have used Rs {rolling_total} of your Rs {face_only_cap} face-only limit in the last 24 hours.',
-        'pm-countdown': 'Approving Rs {amount} to {recipient} in {seconds}...'
+        'pm-countdown': 'Approving Rs {amount} to {recipient} in {seconds}...',
+        'pm-done-summary': 'Done. Rs {amount} sent to {recipient}.'
     },
     'hi-IN': {
         'tab-login-btn': 'सुरक्षित लॉगिन',
@@ -471,7 +472,8 @@ const translations = {
         'pm-mpin-fallback-notice': 'कृपया इस स्थानांतरण को पूरा करने के लिए अपना 4-अंकीय MPIN दर्ज करें।',
         'pm-reason-over-per-tx': 'Rs {face_only_max} से अधिक के भुगतान के लिए MPIN आवश्यक है।',
         'pm-reason-over-rolling-cap': 'MPIN आवश्यक है: आपने पिछले 24 घंटों में अपनी Rs {face_only_cap} की फेस-ओनली सीमा में से Rs {rolling_total} का उपयोग किया है।',
-        'pm-countdown': '{recipient} को Rs {amount} की स्वीकृति {seconds} सेकंड में...'
+        'pm-countdown': '{recipient} को Rs {amount} की स्वीकृति {seconds} सेकंड में...',
+        'pm-done-summary': 'हो गया। {recipient} को Rs {amount} भेजे गए।'
     },
     'mr-IN': {
         'tab-login-btn': 'सुरक्षित लॉगिन',
@@ -590,7 +592,8 @@ const translations = {
         'pm-mpin-fallback-notice': 'हे हस्तांतरण पूर्ण करण्यासाठी कृपया तुमचा 4-अंकी MPIN टाका.',
         'pm-reason-over-per-tx': 'Rs {face_only_max} पेक्षा जास्त रकमेच्या पेमेंटसाठी MPIN आवश्यक आहे.',
         'pm-reason-over-rolling-cap': 'MPIN आवश्यक आहे: तुम्ही गेल्या 24 तासांत तुमच्या Rs {face_only_cap} च्या फेस-ओनली मर्यादेपैकी Rs {rolling_total} वापरले आहेत.',
-        'pm-countdown': '{recipient} यांना Rs {amount} मंजूर होत आहेत ({seconds})...'
+        'pm-countdown': '{recipient} यांना Rs {amount} मंजूर होत आहेत ({seconds})...',
+        'pm-done-summary': 'झाले. {recipient} यांना Rs {amount} पाठवले.'
     }
 };
 
@@ -1264,8 +1267,17 @@ function loginUser(username, name, isFreshLogin = true) {
     }
 }
 
-function logoutUser() {
+let isLoggingOut = false;
+
+async function logoutUser() {
+    if (isLoggingOut) return;
+    isLoggingOut = true;
     window.speechSynthesis.cancel();
+    if (sessionStorage.getItem('accessToken')) {
+        try {
+            await fetchWithAuth('/api/logout', { method: 'POST' });
+        } catch (_) {}
+    }
     sessionStorage.removeItem('currentUser');
     sessionStorage.removeItem('accessToken');
     currentUser = null;
@@ -1741,7 +1753,13 @@ async function handleUserSpeech(text) {
                 recipientName: pendingSummary.recipientName,
                 deferCountdown: true
             });
-            speakText(data.response, () => {
+            const spokenPrompt = (data.required_approval === 'face')
+                ? getPaymentText('pm-summary', {
+                    amount: formatPaymentAmountDisplay(pendingSummary.amount),
+                    recipient: pendingSummary.recipientName
+                })
+                : data.response;
+            speakText(spokenPrompt, () => {
                 if ('speechSynthesis' in window) {
                     window.speechSynthesis.cancel();
                 }
@@ -2751,7 +2769,12 @@ if (dashboardPaymentForm) {
             if (data.success) {
                 if ('speechSynthesis' in window) window.speechSynthesis.cancel();
                 alert(data.message || "Payment completed successfully!");
-                speakText(data.message || "Payment completed successfully.");
+                const recSelect = document.getElementById('payment-recipient');
+                const recLabel = (recSelect && recSelect.selectedIndex >= 0) ? recSelect.options[recSelect.selectedIndex].textContent : recipient;
+                speakText(getPaymentText('pm-done-summary', {
+                    amount: formatPaymentAmountDisplay(amount),
+                    recipient: recLabel
+                }));
 
                 document.getElementById('payment-amount').value = '';
                 document.getElementById('payment-recipient').value = '';
@@ -4255,6 +4278,14 @@ async function captureAndSubmitPaymentModal() {
                 }
                 return;
             }
+            if (response.status === 429) {
+                if (paymentFaceStatus) {
+                    paymentFaceStatus.textContent = err.detail || 'Too many attempts. Please wait a few minutes and try again.';
+                    paymentFaceStatus.className = 'face-login-status error';
+                }
+                if (paymentFaceTryAgainBtn) paymentFaceTryAgainBtn.classList.add('hidden');
+                return;
+            }
             if (response.status === 503) {
                 triggerPaymentMpinFallback(getPaymentText('pm-service-unavailable'));
                 return;
@@ -4271,6 +4302,10 @@ async function captureAndSubmitPaymentModal() {
 
         const data = await response.json();
         const mode = requestState.mode;
+        const doneVoiceText = getPaymentText('pm-done-summary', {
+            amount: formatPaymentAmountDisplay(requestState.amount),
+            recipient: requestState.recipientName || ''
+        });
         closePaymentFaceModal();
 
         if ('speechSynthesis' in window) {
@@ -4282,12 +4317,12 @@ async function captureAndSubmitPaymentModal() {
             const tPerf = performance.now();
             updateDashboard(data.state);
             logPerfMetric('recent_transactions_refresh', performance.now() - tPerf);
-            speakText(data.response);
+            speakText(doneVoiceText);
             if (mpinInputWrapper) mpinInputWrapper.classList.add('hidden');
             if (typeMpinInput) typeMpinInput.value = '';
         } else {
             alert(data.message || "Payment completed successfully!");
-            speakText(data.message || "Payment completed successfully.");
+            speakText(doneVoiceText);
             const amtInput = document.getElementById('payment-amount');
             const recInput = document.getElementById('payment-recipient');
             if (amtInput) amtInput.value = '';

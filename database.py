@@ -144,10 +144,68 @@ def init_db():
                 conn.execute(text("ALTER TABLE transaction ADD COLUMN auth_method VARCHAR(32) DEFAULT NULL"))
                 conn.commit()
                 
-        # Synchronize PostgreSQL auto-increment sequence for transactions
+        # Synchronize PostgreSQL auto-increment sequence for transactions and create append-only audit_event table
         if engine.dialect.name == "postgresql":
             with engine.connect() as conn:
                 conn.execute(text("SELECT setval(pg_get_serial_sequence('transaction', 'id'), COALESCE((SELECT MAX(id) FROM transaction), 1))"))
+                conn.execute(
+                    text(
+                        """
+                        CREATE TABLE IF NOT EXISTS audit_event (
+                            id BIGSERIAL PRIMARY KEY,
+                            created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                            username VARCHAR(255),
+                            event_type VARCHAR(64) NOT NULL,
+                            channel VARCHAR(32),
+                            client_ip VARCHAR(64),
+                            details JSONB NOT NULL DEFAULT '{}'::jsonb
+                        )
+                        """
+                    )
+                )
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS ix_audit_event_username_created_at "
+                        "ON audit_event (username, created_at DESC)"
+                    )
+                )
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS ix_audit_event_event_type_created_at "
+                        "ON audit_event (event_type, created_at DESC)"
+                    )
+                )
+                conn.execute(
+                    text(
+                        """
+                        CREATE OR REPLACE FUNCTION prevent_audit_event_modification()
+                        RETURNS TRIGGER AS $$
+                        BEGIN
+                            RAISE EXCEPTION 'audit_event is append-only: % operations are forbidden', TG_OP;
+                        END;
+                        $$ LANGUAGE plpgsql
+                        """
+                    )
+                )
+                conn.execute(
+                    text(
+                        """
+                        DO $$
+                        BEGIN
+                            IF NOT EXISTS (
+                                SELECT 1 FROM pg_trigger
+                                WHERE tgname = 'trg_audit_event_append_only'
+                            ) THEN
+                                CREATE TRIGGER trg_audit_event_append_only
+                                BEFORE UPDATE OR DELETE ON audit_event
+                                FOR EACH ROW
+                                EXECUTE FUNCTION prevent_audit_event_modification();
+                            END IF;
+                        END
+                        $$;
+                        """
+                    )
+                )
                 conn.commit()
     except Exception as e:
         print(f"Migration check/alter warning: {e}")

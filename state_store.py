@@ -1,6 +1,7 @@
 import copy
 import json
 import logging
+import math
 import os
 import threading
 import time
@@ -132,6 +133,24 @@ class StateStore:
     def clear_voice_attempts(self, username: str) -> None:
         raise NotImplementedError
 
+    # --- Token revocation ---
+    def revoke(self, jti: str, ttl_seconds: int) -> None:
+        raise NotImplementedError
+
+    def is_revoked(self, jti: str) -> bool:
+        raise NotImplementedError
+
+    # --- Per-user rate-limit counters ---
+    def hit_rate_limit(
+        self,
+        bucket: str,
+        subject: str,
+        limit: int,
+        window_seconds: int,
+    ) -> tuple[bool, int]:
+        """Increment fixed-window counter and return (allowed, retry_after_seconds)."""
+        raise NotImplementedError
+
     def clear_all(self) -> None:
         raise NotImplementedError
 
@@ -146,6 +165,8 @@ class InMemoryStateStore(StateStore):
         self._pending: dict[str, tuple[dict, float]] = {}
         self._chats: dict[str, tuple[list[dict], float]] = {}
         self._voice_attempts: dict[str, list[float]] = {}
+        self._revoked: dict[str, float] = {}
+        self._rate_limits: dict[tuple[str, str], tuple[int, float]] = {}
 
     def _purge_expired_pending(self, uname: str, now_mono: Optional[float] = None) -> None:
         now_val = time.monotonic() if now_mono is None else now_mono
@@ -305,11 +326,56 @@ class InMemoryStateStore(StateStore):
         with self._lock:
             self._voice_attempts.pop(uname, None)
 
+    def revoke(self, jti: str, ttl_seconds: int) -> None:
+        if not jti:
+            return
+        ttl = max(1, int(ttl_seconds))
+        with self._lock:
+            self._revoked[jti] = time.monotonic() + ttl
+
+    def is_revoked(self, jti: str) -> bool:
+        if not jti:
+            return True
+        now_mono = time.monotonic()
+        with self._lock:
+            expires_at = self._revoked.get(jti)
+            if expires_at is None:
+                return False
+            if expires_at <= now_mono:
+                del self._revoked[jti]
+                return False
+            return True
+
+    def hit_rate_limit(
+        self,
+        bucket: str,
+        subject: str,
+        limit: int,
+        window_seconds: int,
+    ) -> tuple[bool, int]:
+        subj = _normalize_username(subject) or "_empty"
+        key = (bucket, subj)
+        now_mono = time.monotonic()
+        win = max(1, int(window_seconds))
+        with self._lock:
+            entry = self._rate_limits.get(key)
+            if entry is None or entry[1] <= now_mono:
+                expires_at = now_mono + win
+                count = 1
+            else:
+                count = entry[0] + 1
+                expires_at = entry[1]
+            self._rate_limits[key] = (count, expires_at)
+            retry_after = max(1, int(math.ceil(expires_at - now_mono)))
+            return (count <= limit), retry_after
+
     def clear_all(self) -> None:
         with self._lock:
             self._pending.clear()
             self._chats.clear()
             self._voice_attempts.clear()
+            self._revoked.clear()
+            self._rate_limits.clear()
 
 
 class RedisStateStore(StateStore):
@@ -491,6 +557,44 @@ class RedisStateStore(StateStore):
 
     def clear_voice_attempts(self, username: str) -> None:
         self.client.delete(self._voice_key(username))
+
+    def _revoked_key(self, jti: str) -> str:
+        return f"{self.key_prefix}revoked:{jti}"
+
+    def _rate_limit_key(self, bucket: str, subject: str) -> str:
+        subj = _normalize_username(subject) or "_empty"
+        return f"{self.key_prefix}ratelimit:{bucket}:{subj}"
+
+    def revoke(self, jti: str, ttl_seconds: int) -> None:
+        if not jti:
+            return
+        ttl = max(1, int(ttl_seconds))
+        self.client.set(self._revoked_key(jti), "1", ex=ttl)
+
+    def is_revoked(self, jti: str) -> bool:
+        if not jti:
+            return True
+        return bool(self.client.exists(self._revoked_key(jti)))
+
+    def hit_rate_limit(
+        self,
+        bucket: str,
+        subject: str,
+        limit: int,
+        window_seconds: int,
+    ) -> tuple[bool, int]:
+        key = self._rate_limit_key(bucket, subject)
+        win = max(1, int(window_seconds))
+        count = int(self.client.incr(key))
+        if count == 1:
+            self.client.expire(key, win)
+            ttl = win
+        else:
+            ttl = self.client.ttl(key)
+            if ttl is None or ttl < 0:
+                self.client.expire(key, win)
+                ttl = win
+        return (count <= limit), max(1, int(ttl))
 
     def clear_all(self) -> None:
         keys = list(self.client.scan_iter(match=f"{self.key_prefix}*"))

@@ -8,17 +8,23 @@ import secrets
 import time
 from typing import Optional
 import httpx
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException, Depends, Request
 from google.genai import errors as genai_errors
 from langchain_google_genai.chat_models import ChatGoogleGenerativeAIError, GoogleGenerativeAIError
 from langgraph.errors import GraphRecursionError
 from sqlmodel import Session, select
 from langchain_core.messages import HumanMessage, AIMessage
 
+from audit import record_audit_event
 import payment_auth
 from database import get_db_session
 from models import UserTable, TransactionTable, FixedDepositTable
-from transfers import TransferError, execute_transfer
+from rate_limit import (
+    PAYMENT_APPROVAL_RATE_LIMIT_MAX,
+    PAYMENT_APPROVAL_RATE_LIMIT_WINDOW_SECONDS,
+    enforce_rate_limit,
+)
+from transfers import FaceApprovalNotAllowed, InsufficientFundsError, TransferError, execute_transfer
 from assistant import (
     client,
     current_user_var,
@@ -203,9 +209,44 @@ def _is_pending_expired(tx_info: dict) -> bool:
         return False
     return (time.time() - float(created_at)) > payment_auth.PENDING_TRANSFER_TTL_SECONDS
 
+
+def _classify_transfer_error(exc: TransferError) -> str:
+    if isinstance(exc, InsufficientFundsError):
+        return "insufficient_funds"
+    if isinstance(exc, FaceApprovalNotAllowed):
+        return "cap"
+    if "cap" in str(exc).lower():
+        return "cap"
+    return "limit"
+
+
+def _audit_transfer_requested(
+    username: str,
+    raw_message: str,
+    tx_info: dict,
+    http_request: Request,
+) -> None:
+    safe_message = "[message withheld: contained a PIN]" if _contains_sensitive_pin(raw_message) else raw_message
+    record_audit_event(
+        "transfer_requested",
+        username=username,
+        channel="voice",
+        request=http_request,
+        details={
+            "message": safe_message,
+            "amount": tx_info.get("amount"),
+            "recipient": tx_info.get("recipient_username"),
+            "required": tx_info.get("required"),
+            "reason": tx_info.get("reason"),
+            "pending_id": tx_info.get("pending_id"),
+        },
+    )
+
+
 @router.post("/api/chat")
 async def chat_endpoint(
     request: ChatRequest, 
+    http_request: Request,
     session: Session = Depends(get_db_session),
     current_user: str = Depends(get_current_user)
 ):
@@ -235,6 +276,17 @@ async def chat_endpoint(
         if _is_pending_expired(transfer_info):
             expired_pin = bool(mpin_match and not transfer_info.get("pending_recipient_resolution"))
             store.delete_pending_transfer(username)
+            record_audit_event(
+                "transfer_expired",
+                username=username,
+                channel="voice",
+                request=http_request,
+                details={
+                    "pending_id": transfer_info.get("pending_id"),
+                    "amount": transfer_info.get("amount"),
+                    "recipient": transfer_info.get("recipient_username"),
+                },
+            )
             expired_text = get_translated_message("transfer_expired", effective_language)
             stored_user_message = "[MPIN entered]" if expired_pin else request.message
             add_to_history(username, stored_user_message, expired_text)
@@ -271,6 +323,18 @@ async def chat_endpoint(
                     rolling_total=rolling_total,
                     outcome="mpin_locked",
                     elapsed_ms=(time.perf_counter() - attempt_start) * 1000.0,
+                )
+                record_audit_event(
+                    "transfer_rejected",
+                    username=username,
+                    channel="voice",
+                    request=http_request,
+                    details={
+                        "reason": "locked",
+                        "amount": tx_amount,
+                        "recipient": transfer_info.get("recipient_username"),
+                        "channel": "voice",
+                    },
                 )
                 resp = {
                     "response": get_translated_message("mpin_locked", effective_language, minutes=mins_remaining),
@@ -334,6 +398,19 @@ async def chat_endpoint(
                                 outcome="approved",
                                 elapsed_ms=(time.perf_counter() - attempt_start) * 1000.0,
                             )
+                            record_audit_event(
+                                "transfer_approved",
+                                username=username,
+                                channel="voice",
+                                request=http_request,
+                                details={
+                                    "method": "mpin",
+                                    "amount": amount,
+                                    "recipient": recipient_uname,
+                                    "channel": "voice",
+                                    "tx_id": result.get("tx_id"),
+                                },
+                            )
                         except TransferError as e:
                             payment_auth.log_payment_approval(
                                 username=username,
@@ -348,6 +425,18 @@ async def chat_endpoint(
                                 rolling_total=rolling_total,
                                 outcome="transfer_error",
                                 elapsed_ms=(time.perf_counter() - attempt_start) * 1000.0,
+                            )
+                            record_audit_event(
+                                "transfer_rejected",
+                                username=username,
+                                channel="voice",
+                                request=http_request,
+                                details={
+                                    "reason": _classify_transfer_error(e),
+                                    "amount": amount,
+                                    "recipient": recipient_uname,
+                                    "channel": "voice",
+                                },
                             )
                             response_text = get_translated_message("transfer_failed", effective_language, error=str(e))
                         except Exception:
@@ -398,6 +487,18 @@ async def chat_endpoint(
                         outcome="mpin_locked" if new_failures >= MPIN_MAX_FAILURES else "incorrect_mpin",
                         elapsed_ms=(time.perf_counter() - attempt_start) * 1000.0,
                     )
+                    record_audit_event(
+                        "transfer_rejected",
+                        username=username,
+                        channel="voice",
+                        request=http_request,
+                        details={
+                            "reason": "locked" if new_failures >= MPIN_MAX_FAILURES else "wrong_mpin",
+                            "amount": tx_amount,
+                            "recipient": transfer_info.get("recipient_username"),
+                            "channel": "voice",
+                        },
+                    )
 
                     if new_failures >= MPIN_MAX_FAILURES:
                         store.delete_pending_transfer(username)
@@ -437,6 +538,17 @@ async def chat_endpoint(
                         }
         elif not mpin_match and _is_cancel_intent(user_msg):
             store.claim_pending_transfer(username, transfer_info.get("pending_id"))
+            record_audit_event(
+                "transfer_cancelled",
+                username=username,
+                channel="voice",
+                request=http_request,
+                details={
+                    "pending_id": transfer_info.get("pending_id"),
+                    "amount": transfer_info.get("amount"),
+                    "recipient": transfer_info.get("recipient_username"),
+                },
+            )
             resp = {
                 "response": get_translated_message("cancel_success", effective_language),
                 "state": get_user_current_state(username, session),
@@ -494,6 +606,7 @@ async def chat_endpoint(
                 del transfer_info["pending_recipient_resolution"]
                 del transfer_info["possible_recipients"]
                 store.set_pending_transfer(username, transfer_info, preserve_ttl=True)
+                _audit_transfer_requested(username, request.message, transfer_info, http_request)
 
                 response_text = _build_new_pending_transfer_message(transfer_info, effective_language)
                 resp = {
@@ -580,6 +693,7 @@ async def chat_endpoint(
             pending_after = store.get_pending_transfer(username)
             if not had_pending_before and pending_after is not None:
                 response_text = _build_new_pending_transfer_message(pending_after, effective_language)
+                _audit_transfer_requested(username, request.message, pending_after, http_request)
                 if updated_messages and isinstance(updated_messages[-1], AIMessage):
                     updated_messages[-1] = AIMessage(content=response_text)
                 else:
@@ -886,6 +1000,7 @@ async def chat_endpoint(
         pending_after = store.get_pending_transfer(username)
         if not had_pending_before and pending_after is not None:
             response_text = _build_new_pending_transfer_message(pending_after, effective_language)
+            _audit_transfer_requested(username, request.message, pending_after, http_request)
 
         resp = _attach_pending_metadata(
             {
@@ -907,6 +1022,7 @@ async def chat_endpoint(
 @router.post("/api/transfers/approve-face")
 async def approve_pending_transfer_with_face(
     request: FacePaymentApproveRequest,
+    http_request: Request,
     session: Session = Depends(get_db_session),
     current_user: str = Depends(get_current_user),
 ):
@@ -915,6 +1031,16 @@ async def approve_pending_transfer_with_face(
     user = session.exec(select(UserTable).where(UserTable.username == username)).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found.")
+
+    enforce_rate_limit(
+        bucket="payment_approval",
+        username=username,
+        limit=PAYMENT_APPROVAL_RATE_LIMIT_MAX,
+        window_seconds=PAYMENT_APPROVAL_RATE_LIMIT_WINDOW_SECONDS,
+        endpoint="/api/transfers/approve-face",
+        channel="voice",
+        request=http_request,
+    )
 
     store = get_state_store()
     tx_info = store.get_pending_transfer(username)
@@ -926,6 +1052,17 @@ async def approve_pending_transfer_with_face(
 
     if _is_pending_expired(tx_info):
         store.delete_pending_transfer(username)
+        record_audit_event(
+            "transfer_expired",
+            username=username,
+            channel="voice",
+            request=http_request,
+            details={
+                "pending_id": tx_info.get("pending_id"),
+                "amount": tx_info.get("amount"),
+                "recipient": tx_info.get("recipient_username"),
+            },
+        )
         raise HTTPException(status_code=410, detail="This transfer request expired. Please ask again.")
 
     amount = float(tx_info["amount"])
@@ -953,6 +1090,13 @@ async def approve_pending_transfer_with_face(
                 outcome="mpin_missing",
                 elapsed_ms=(time.perf_counter() - start_time) * 1000.0,
             )
+            record_audit_event(
+                "transfer_rejected",
+                username=username,
+                channel="voice",
+                request=http_request,
+                details={"reason": "wrong_mpin", "amount": amount, "recipient": recipient_uname, "channel": "voice"},
+            )
             raise HTTPException(status_code=400, detail="MPIN required for this transfer.")
 
         locked_mpin, secs_mpin = is_mpin_locked(user)
@@ -972,23 +1116,65 @@ async def approve_pending_transfer_with_face(
                 outcome="mpin_locked",
                 elapsed_ms=(time.perf_counter() - start_time) * 1000.0,
             )
+            record_audit_event(
+                "transfer_rejected",
+                username=username,
+                channel="voice",
+                request=http_request,
+                details={"reason": "locked", "amount": amount, "recipient": recipient_uname, "channel": "voice"},
+            )
             raise HTTPException(
                 status_code=423,
                 detail=f"Transfers are temporarily locked. Try again in {mins_mpin} minutes.",
             )
 
-    face_res = await payment_auth.verify_payment_face_frames(
-        session,
-        user,
-        request.frames,
-        amount=amount,
-        channel="voice",
-        required=required,
-        method_used=method_used,
-        rolling_total=rolling_total,
-        start_time=start_time,
-        pending_info=tx_info,
-    )
+    try:
+        face_res = await payment_auth.verify_payment_face_frames(
+            session,
+            user,
+            request.frames,
+            amount=amount,
+            channel="voice",
+            required=required,
+            method_used=method_used,
+            rolling_total=rolling_total,
+            start_time=start_time,
+            pending_info=tx_info,
+        )
+    except payment_auth.PaymentFaceError as pfe:
+        reason_map = {
+            "face_not_verified": "liveness_failed",
+            "face_not_recognised": "face_not_recognised",
+            "no_face": "face_not_recognised",
+        }
+        record_audit_event(
+            "transfer_rejected",
+            username=username,
+            channel="voice",
+            request=http_request,
+            details={
+                "reason": reason_map.get(pfe.code, "face_not_recognised"),
+                "amount": amount,
+                "recipient": recipient_uname,
+                "channel": "voice",
+            },
+        )
+        raise
+    except HTTPException as exc:
+        record_audit_event(
+            "transfer_rejected",
+            username=username,
+            channel="voice",
+            request=http_request,
+            details={
+                "reason": "locked" if exc.status_code == 423 else "face_not_recognised",
+                "amount": amount,
+                "recipient": recipient_uname,
+                "channel": "voice",
+            },
+        )
+        raise
+
     identity_result = "pass" if face_res.identity_passed else "fail"
     liveness_result = "pass" if face_res.liveness_passed else "fail"
     reset_face_failures(session, username)
@@ -1015,6 +1201,18 @@ async def approve_pending_transfer_with_face(
                 rolling_total=rolling_total,
                 outcome="mpin_locked" if exc.status_code == 423 else "incorrect_mpin",
                 elapsed_ms=(time.perf_counter() - start_time) * 1000.0,
+            )
+            record_audit_event(
+                "transfer_rejected",
+                username=username,
+                channel="voice",
+                request=http_request,
+                details={
+                    "reason": "locked" if exc.status_code == 423 else "wrong_mpin",
+                    "amount": amount,
+                    "recipient": recipient_uname,
+                    "channel": "voice",
+                },
             )
             raise
 
@@ -1049,6 +1247,18 @@ async def approve_pending_transfer_with_face(
             outcome="transfer_error",
             elapsed_ms=(time.perf_counter() - start_time) * 1000.0,
         )
+        record_audit_event(
+            "transfer_rejected",
+            username=username,
+            channel="voice",
+            request=http_request,
+            details={
+                "reason": _classify_transfer_error(e),
+                "amount": amount,
+                "recipient": recipient_uname,
+                "channel": "voice",
+            },
+        )
         raise HTTPException(status_code=400, detail=str(e))
 
     response_text = get_translated_message(
@@ -1075,6 +1285,19 @@ async def approve_pending_transfer_with_face(
         outcome="approved",
         elapsed_ms=(time.perf_counter() - start_time) * 1000.0,
     )
+    record_audit_event(
+        "transfer_approved",
+        username=username,
+        channel="voice",
+        request=http_request,
+        details={
+            "method": auth_method,
+            "amount": amount,
+            "recipient": recipient_uname,
+            "channel": "voice",
+            "tx_id": result.get("tx_id"),
+        },
+    )
 
     return {
         "success": True,
@@ -1089,6 +1312,7 @@ async def approve_pending_transfer_with_face(
 @router.post("/api/transfers/cancel")
 async def cancel_pending_transfer_endpoint(
     request: CancelPendingTransferRequest,
+    http_request: Request,
     session: Session = Depends(get_db_session),
     current_user: str = Depends(get_current_user),
 ):
@@ -1102,6 +1326,17 @@ async def cancel_pending_transfer_endpoint(
 
     msg = get_translated_message("transfer_cancelled", lang)
     store.append_chat_messages(username, AIMessage(content=msg))
+    record_audit_event(
+        "transfer_cancelled",
+        username=username,
+        channel="voice",
+        request=http_request,
+        details={
+            "pending_id": tx_info.get("pending_id"),
+            "amount": tx_info.get("amount"),
+            "recipient": tx_info.get("recipient_username"),
+        },
+    )
 
     return {
         "success": True,

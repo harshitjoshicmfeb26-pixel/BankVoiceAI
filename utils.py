@@ -1,9 +1,11 @@
 import re
 import math
+import secrets
 import jwt
 import datetime
 import os
 import logging
+import time
 import unicodedata
 from typing import Optional
 from fastapi import HTTPException, Header, Depends
@@ -11,6 +13,7 @@ from sqlalchemy import text
 from sqlmodel import Session, select
 from models import UserTable, TransactionTable, FixedDepositTable
 from database import get_db_session
+from state_store import get_state_store
 
 # Setup logger for security events
 logger = logging.getLogger("bankvoiceai.security")
@@ -348,6 +351,13 @@ def _register_credential_failure(
 
     session.commit()
     session.expire_all()
+    if new_count >= max_failures:
+        from audit import record_audit_event
+        record_audit_event(
+            "lockout_started",
+            username=uname,
+            details={"lockout_type": credential_key},
+        )
     return int(new_count)
 
 
@@ -498,44 +508,81 @@ JWT_ALGORITHM = "HS256"
 
 def create_access_token(username: str, expires_delta_mins: int = 60) -> str:
     """
-    Generates a secure, cryptographically signed JWT access token.
+    Generates a secure, cryptographically signed JWT access token with unique jti and iat.
     """
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
     payload = {
         "sub": username.lower().strip(),
-        "iat": datetime.datetime.utcnow(),
-        "exp": datetime.datetime.utcnow() + datetime.timedelta(minutes=expires_delta_mins)
+        "jti": secrets.token_urlsafe(16),
+        "iat": now_utc,
+        "exp": now_utc + datetime.timedelta(minutes=expires_delta_mins),
     }
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+
+
+def extract_token_revocation_info(authorization: Optional[str]) -> tuple[Optional[str], int]:
+    """Decode validated Bearer token to obtain (jti, remaining_ttl_seconds)."""
+    if not authorization:
+        return None, 0
+    parts = authorization.split()
+    if len(parts) != 2 or parts[0].lower() != "bearer":
+        return None, 0
+    payload = jwt.decode(parts[1], JWT_SECRET, algorithms=[JWT_ALGORITHM])
+    jti = payload.get("jti")
+    exp = payload.get("exp")
+    if not jti or not isinstance(jti, str):
+        return None, 0
+    remaining = max(1, math.ceil(float(exp) - time.time())) if exp is not None else 3600
+    return jti, remaining
+
 
 def get_current_user(authorization: Optional[str] = Header(None), session: Session = Depends(get_db_session)) -> str:
     """
     FastAPI dependency to extract and verify the JWT access token from the Authorization header.
-    Returns the authenticated username.
+    Rejects tokens missing a jti, revoked tokens, and fails closed if revocation storage errors.
     """
     if not authorization:
         logger.warning("Authentication failed: Missing Authorization header")
         raise HTTPException(status_code=401, detail="Missing authorization token.")
-        
+
     try:
         # Expecting format "Bearer <token>"
         parts = authorization.split()
         if len(parts) != 2 or parts[0].lower() != "bearer":
             logger.warning("Authentication failed: Invalid Authorization header format")
             raise HTTPException(status_code=401, detail="Invalid authorization header format. Use 'Bearer <token>'.")
-            
+
         token = parts[1]
         payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
         username = payload.get("sub")
         if not username:
             logger.warning("Authentication failed: Token payload is missing subject ('sub') claim")
             raise HTTPException(status_code=401, detail="Token payload is missing subject.")
-            
+
+        jti = payload.get("jti")
+        if not jti or not isinstance(jti, str):
+            logger.warning("Authentication failed: Token payload is missing 'jti' claim")
+            raise HTTPException(status_code=401, detail="Invalid token. Please log in again.")
+
+        try:
+            revoked = get_state_store().is_revoked(jti)
+        except Exception as exc:
+            logger.error("Authentication failed closed during revocation check (%s)", type(exc).__name__)
+            raise HTTPException(
+                status_code=401,
+                detail="Session could not be verified. Please log in again.",
+            )
+
+        if revoked:
+            logger.warning("Authentication failed: Token jti has been revoked for user '%s'", username)
+            raise HTTPException(status_code=401, detail="Invalid token. Please log in again.")
+
         # Verify user still exists in the database
         user = session.exec(select(UserTable).where(UserTable.username == username)).first()
         if not user:
             logger.warning(f"Authentication failed: User '{username}' encoded in token does not exist in DB")
             raise HTTPException(status_code=401, detail="User in token does not exist.")
-            
+
         return username
     except jwt.ExpiredSignatureError:
         logger.warning("Authentication failed: Token signature has expired")
