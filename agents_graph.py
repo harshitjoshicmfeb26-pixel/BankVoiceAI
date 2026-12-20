@@ -1,6 +1,8 @@
 import os
 import re
+import time
 import logging
+import contextvars
 from typing import TypedDict, Annotated, Sequence
 from dotenv import load_dotenv
 
@@ -16,6 +18,31 @@ from utils import log_token_usage, sanitize_display_name
 # Load environment variables
 load_dotenv()
 api_key = os.getenv("GEMINI_API_KEY")
+
+_llm_logger = logging.getLogger("bankvoiceai.llm")
+last_llm_calls_var = contextvars.ContextVar("last_llm_calls", default=None)
+
+
+def _extract_model_name(response) -> str:
+    meta = getattr(response, "response_metadata", None) or {}
+    if isinstance(meta, dict):
+        model = meta.get("model_name") or meta.get("model")
+        if model:
+            return str(model)
+    return "unknown"
+
+
+def _invoke_llm_with_timing(llm, messages, node_name: str):
+    t0 = time.perf_counter()
+    response = llm.invoke(messages)
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    model_name = _extract_model_name(response)
+    _llm_logger.info("LLM call node=%s model=%s latency_ms=%.1f", node_name, model_name, elapsed_ms)
+    calls = last_llm_calls_var.get()
+    if calls is not None:
+        calls.append({"node": node_name, "model": model_name, "latency_ms": round(elapsed_ms, 1)})
+    return response
+
 
 # Primary model (gemini-3.5-flash) and Automatic Fallback model (gemini-3.5-flash-lite)
 # If the primary model encounters a quota limit (429), downtime (503), or deprecation,
@@ -187,7 +214,7 @@ def router_node(state: AgentState):
     
     router_messages = [SystemMessage(content=router_instruction)] + list(messages)
     
-    classification_response = router_llm.invoke(router_messages)
+    classification_response = _invoke_llm_with_timing(router_llm, router_messages, "router")
     if hasattr(classification_response, "usage_metadata"):
         log_token_usage("Router Node (LLM)", classification_response.usage_metadata)
     raw_content = classification_response.content
@@ -261,7 +288,7 @@ def account_agent_node(state: AgentState):
     
     # Compile messages including system instruction
     formatted_messages = [SystemMessage(content=system_instruction)] + list(messages)
-    response = account_llm_with_tools.invoke(formatted_messages)
+    response = _invoke_llm_with_timing(account_llm_with_tools, formatted_messages, "account")
     if hasattr(response, "usage_metadata"):
         log_token_usage("Account Specialist Agent", response.usage_metadata)
     
@@ -290,7 +317,7 @@ def fd_agent_node(state: AgentState):
     )
     
     formatted_messages = [SystemMessage(content=system_instruction)] + list(messages)
-    response = fd_llm_with_tools.invoke(formatted_messages)
+    response = _invoke_llm_with_timing(fd_llm_with_tools, formatted_messages, "fd")
     if hasattr(response, "usage_metadata"):
         log_token_usage("Fixed Deposit Specialist Agent", response.usage_metadata)
     
@@ -322,7 +349,7 @@ def support_agent_node(state: AgentState):
     )
     
     formatted_messages = [SystemMessage(content=system_instruction)] + list(messages)
-    response = support_llm_with_tools.invoke(formatted_messages)
+    response = _invoke_llm_with_timing(support_llm_with_tools, formatted_messages, "support")
     if hasattr(response, "usage_metadata"):
         log_token_usage("Support Specialist Agent", response.usage_metadata)
     

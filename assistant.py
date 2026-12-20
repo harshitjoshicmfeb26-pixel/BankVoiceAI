@@ -16,7 +16,7 @@ from database import engine
 from models import UserTable, TransactionTable, FixedDepositTable
 from state_store import get_state_store
 from translations import get_translated_message
-from utils import is_mpin_locked, log_token_usage
+from utils import ground_transfer_amount, is_mpin_locked, log_token_usage
 
 _perf_logger = logging.getLogger("bankvoiceai.perf")
 
@@ -31,6 +31,10 @@ if api_key:
 
 # Session context tracking for Gemini synchronous functions
 current_user_var = contextvars.ContextVar("current_user", default=None)
+# Original user message for the current turn (used for server-side amount grounding)
+current_user_message_var = contextvars.ContextVar("current_user_message", default=None)
+# Set by send_money when the user's message contains ambiguous/ungrounded transfer amounts
+pending_clarification_var = contextvars.ContextVar("pending_clarification", default=None)
 # Session language tracking for multilingual tool responses
 current_language_var = contextvars.ContextVar("current_language", default="en-in")
 # Context variable to hold transactions returned by the last query
@@ -182,6 +186,26 @@ def send_money(recipient: str, amount: float, source_account: str = "savings") -
     source = source_account.lower().strip()
     if source not in ["savings", "checking"]:
         return f"Error: Invalid source account '{source_account}'. Please choose 'savings' or 'checking'."
+
+    raw_user_message = current_user_message_var.get()
+    if raw_user_message is not None:
+        grounded, found_amounts, ground_reason = ground_transfer_amount(raw_user_message, amount)
+        if not grounded:
+            clar_box = pending_clarification_var.get()
+            clar_payload = {
+                "numbers": found_amounts,
+                "proposed_amount": float(amount),
+                "reason": ground_reason,
+            }
+            if isinstance(clar_box, dict):
+                clar_box.clear()
+                clar_box.update(clar_payload)
+            else:
+                pending_clarification_var.set(clar_payload)
+            return (
+                "CLARIFICATION_REQUIRED: Could not unambiguously verify the transfer amount "
+                "from the user's message. Ask the user to restate a single clear amount and recipient."
+            )
 
     t0 = time.perf_counter()
     with Session(engine) as session:

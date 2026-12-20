@@ -134,6 +134,216 @@ def normalize_spoken_digits(text: str) -> str:
         
     return " ".join(result)
 
+
+_AMOUNT_ONES = {
+    "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4,
+    "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
+    "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14,
+    "fifteen": 15, "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19,
+    # Hindi (Devanagari + Romanised)
+    "शून्य": 0, "shunya": 0,
+    "एक": 1, "ek": 1,
+    "दो": 2,
+    "तीन": 3, "teen": 3,
+    "चार": 4, "char": 4,
+    "पांच": 5, "पाँच": 5, "panch": 5, "paanch": 5,
+    "छह": 6, "छः": 6, "chhah": 6, "che": 6,
+    "सात": 7, "saat": 7,
+    "आठ": 8, "aath": 8,
+    "नौ": 9, "nau": 9,
+    "दस": 10, "das": 10,
+    "ग्यारह": 11, "gyarah": 11,
+    "बारह": 12, "barah": 12,
+    "पंद्रह": 15, "pandrah": 15,
+    # Marathi (Devanagari + Romanised)
+    "दोन": 2, "don": 2,
+    "पाच": 5, "pach": 5,
+    "सहा": 6, "saha": 6,
+    "नऊ": 9,
+    "दहा": 10, "daha": 10,
+}
+
+_AMOUNT_TENS = {
+    "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50,
+    "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90,
+    "बीस": 20, "bees": 20, "वीस": 20, "vees": 20,
+    "पच्चीस": 25, "pachis": 25, "pachees": 25,
+    "तीस": 30, "tees": 30,
+    "चालीस": 40, "chalis": 40,
+    "पचास": 50, "pachas": 50, "पन्नास": 50, "pannas": 50,
+    "साठ": 60, "saath": 60,
+    "सत्तर": 70, "sattar": 70,
+    "अस्सी": 80, "assi": 80,
+    "नब्बे": 90, "nabbe": 90,
+}
+
+_AMOUNT_SCALES = {
+    "hundred": 100, "सौ": 100, "sau": 100, "शंभर": 100, "shambhar": 100,
+    "thousand": 1000, "हजार": 1000, "हज़ार": 1000, "hazaar": 1000, "hajar": 1000,
+    "lakh": 100000, "lakhs": 100000, "lac": 100000, "lacs": 100000, "लाख": 100000,
+    "million": 1000000, "millions": 1000000,
+}
+
+_CORRECTION_WORDS = frozenset({
+    "not", "no", "nahin", "nahi", "nako", "galat", "wrong", "instead", "actually", "matlab",
+    "नहीं", "नको", "गलत", "मतलब", "नाही", "नही",
+})
+
+
+def _tokenize_for_amount_grounding(text: str) -> list[str]:
+    cleaned = (text or "").translate(_DEVANAGARI_DIGITS).lower().strip()
+    # Strip commas inside numbers (e.g. 1,500 -> 1500) and detach currency markers
+    cleaned = re.sub(r"(?<=\d),(?=\d)", "", cleaned)
+    cleaned = re.sub(r"(?:₹|\brs\.?|\binr\b)\s*(?=\d)", " ", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"[,!?।:;\"'()]+", " ", cleaned)
+    # Strip trailing period from non-numeric words while preserving decimals like 200.50
+    tokens = []
+    for raw_tok in cleaned.split():
+        tok = raw_tok.strip(".")
+        if tok:
+            tokens.append(tok)
+    return tokens
+
+
+def extract_message_amounts_and_corrections(text: str) -> tuple[list[float], bool]:
+    """
+    Extract all numeric amounts (digits, commas, currency forms, English/Hindi/Marathi
+    number words with multipliers) from a user message, and detect whether a correction
+    or negation word appears near any number.
+    """
+    tokens = _tokenize_for_amount_grounding(text)
+    amounts: list[float] = []
+    number_token_indices: list[int] = []
+
+    phrase_active = False
+    phrase_total = 0.0
+    phrase_current = 0.0
+    phrase_is_raw_digit = False
+    phrase_start_idx = -1
+    phrase_end_idx = -1
+
+    def flush_phrase() -> None:
+        nonlocal phrase_active, phrase_total, phrase_current, phrase_is_raw_digit, phrase_start_idx, phrase_end_idx
+        if phrase_active:
+            amounts.append(round(phrase_total + phrase_current, 4))
+            number_token_indices.extend(range(phrase_start_idx, phrase_end_idx + 1))
+        phrase_active = False
+        phrase_total = 0.0
+        phrase_current = 0.0
+        phrase_is_raw_digit = False
+        phrase_start_idx = -1
+        phrase_end_idx = -1
+
+    n_tokens = len(tokens)
+    for idx, tok in enumerate(tokens):
+        next_tok = tokens[idx + 1] if idx + 1 < n_tokens else ""
+
+        # Raw numeric token (e.g. "200", "1500", "200.50")
+        if re.fullmatch(r"\d+(?:\.\d+)?", tok):
+            val = float(tok)
+            if phrase_active:
+                flush_phrase()
+            phrase_active = True
+            phrase_current = val
+            phrase_is_raw_digit = True
+            phrase_start_idx = idx
+            phrase_end_idx = idx
+            continue
+
+        # Context-aware "a" ("a hundred") and Romanised "do" ("do sau", "do hazaar")
+        word_val: Optional[int] = None
+        if tok == "a" and next_tok in _AMOUNT_SCALES:
+            word_val = 1
+        elif tok == "do" and (next_tok in _AMOUNT_SCALES or next_tok in {"rupees", "rupee", "rupaye", "rs"}):
+            word_val = 2
+        elif tok in _AMOUNT_ONES:
+            word_val = _AMOUNT_ONES[tok]
+
+        if word_val is not None:
+            if phrase_active:
+                if phrase_is_raw_digit or (0 < phrase_current < 20):
+                    flush_phrase()
+                elif phrase_current % 10 != 0 and phrase_current < 100:
+                    flush_phrase()
+            if not phrase_active:
+                phrase_active = True
+                phrase_start_idx = idx
+            phrase_current += word_val
+            phrase_is_raw_digit = False
+            phrase_end_idx = idx
+            continue
+
+        if tok in _AMOUNT_TENS:
+            ten_val = _AMOUNT_TENS[tok]
+            if phrase_active and (phrase_is_raw_digit or (phrase_current % 100 != 0)):
+                flush_phrase()
+            if not phrase_active:
+                phrase_active = True
+                phrase_start_idx = idx
+            phrase_current += ten_val
+            phrase_is_raw_digit = False
+            phrase_end_idx = idx
+            continue
+
+        if tok in _AMOUNT_SCALES:
+            scale = _AMOUNT_SCALES[tok]
+            if not phrase_active:
+                phrase_active = True
+                phrase_current = 1.0
+                phrase_start_idx = idx
+            if scale == 100:
+                phrase_current = (phrase_current if phrase_current != 0 else 1.0) * 100.0
+            else:
+                base = phrase_current if phrase_current != 0 else 1.0
+                phrase_total += base * scale
+                phrase_current = 0.0
+            phrase_is_raw_digit = False
+            phrase_end_idx = idx
+            continue
+
+        # Allow "and" inside a number phrase (e.g. "two hundred and fifty")
+        if tok == "and" and phrase_active and (next_tok in _AMOUNT_ONES or next_tok in _AMOUNT_TENS):
+            phrase_end_idx = idx
+            continue
+
+        flush_phrase()
+
+    flush_phrase()
+
+    num_idx_set = set(number_token_indices)
+    correction_near = False
+    for idx, tok in enumerate(tokens):
+        if tok in _CORRECTION_WORDS:
+            if any(abs(idx - n_idx) <= 5 for n_idx in num_idx_set):
+                correction_near = True
+                break
+
+    return amounts, correction_near
+
+
+def ground_transfer_amount(raw_message: str, tool_amount: float) -> tuple[bool, list[float], str]:
+    """
+    Verify that tool_amount corresponds to a single unambiguous number present in raw_message
+    and that no correction/negation word sits near a number.
+    """
+    found_amounts, correction_near = extract_message_amounts_and_corrections(raw_message)
+    if correction_near:
+        return False, found_amounts, "correction_near_number"
+
+    unique_amounts: list[float] = []
+    for amt in found_amounts:
+        if not any(math.isclose(amt, existing, abs_tol=1e-6) for existing in unique_amounts):
+            unique_amounts.append(amt)
+
+    if len(unique_amounts) != 1:
+        reason = "no_amount" if not unique_amounts else "multiple_amounts"
+        return False, found_amounts, reason
+
+    if not math.isclose(unique_amounts[0], float(tool_amount), abs_tol=1e-6):
+        return False, found_amounts, "amount_mismatch"
+
+    return True, found_amounts, "ok"
+
 def get_user_current_state(username: str, session: Session):
     user = session.exec(select(UserTable).where(UserTable.username == username)).first()
     if not user:

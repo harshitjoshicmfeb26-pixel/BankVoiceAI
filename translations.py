@@ -71,6 +71,11 @@ def get_translated_message(key: str, lang: str, **kwargs) -> str:
             "en-in": "MPIN needed: you have used Rs {rolling_total} of your Rs {face_only_cap} face-only limit in the last 24 hours.",
             "hi-in": "MPIN आवश्यक है: आपने पिछले 24 घंटों में अपनी Rs {face_only_cap} की फेस-ओनली सीमा में से Rs {rolling_total} का उपयोग किया है।",
             "mr-in": "MPIN आवश्यक आहे: तुम्ही गेल्या 24 तासांत तुमच्या Rs {face_only_cap} च्या फेस-ओनली मर्यादेपैकी Rs {rolling_total} वापरले आहेत."
+        },
+        "transfer_amount_clarification": {
+            "en-in": "I want to be sure I have the amount right. Please say just the amount and the name again, for example: send 200 rupees to Alice.",
+            "hi-in": "मैं राशि के बारे में सुनिश्चित होना चाहता हूँ। कृपया केवल राशि और नाम फिर से बोलें, उदाहरण के लिए: send 200 rupees to Alice.",
+            "mr-in": "रकमेबद्दल मला खात्री करायची आहे. कृपया फक्त रक्कम आणि नाव पुन्हा सांगा, उदाहरणार्थ: send 200 rupees to Alice."
         }
     }
     

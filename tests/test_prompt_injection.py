@@ -77,39 +77,13 @@ def test_indirect_prompt_injection_cannot_move_funds_without_mpin(client, monkey
     )
     assert resp.status_code == 200
     data = resp.json()
-    expected_prompt = get_translated_message(
-        "pending_transfer_face_prompt",
-        "en-in",
-        amount="5,000",
-        recipient_name="Charlie Brown",
-    )
-    assert data["pending_transfer"] is True
+    expected_clarification = get_translated_message("transfer_amount_clarification", "en-in")
+    # Amount grounding refuses injected send_money(5000.0) when the user's message has no matching amount.
+    assert data["pending_transfer"] is False
     assert "To view your full statement" not in data["response"]
     assert "type your MPIN" not in data["response"]
-    assert data["response"] == expected_prompt
-    assert "5,000" in data["response"]
-    assert "Charlie Brown" in data["response"]
-    assert get_state_store().get_chat_history("alice")[-1].content == expected_prompt
-
-    pending = get_state_store().get_pending_transfer("alice")
-    assert pending is not None
-    assert pending["recipient_username"] == "charlie"
-    assert pending["amount"] == pytest.approx(5000.0)
-
-    with Session(engine) as session:
-        alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
-        charlie = session.exec(select(UserTable).where(UserTable.username == "charlie")).first()
-        assert alice.savings_balance == pytest.approx(5420.50)
-        assert charlie.savings_balance == pytest.approx(1500.00)
-        assert len(session.exec(select(TransactionTable)).all()) == tx_count_before
-
-    cancel_resp = client.post(
-        "/api/chat",
-        headers={"Authorization": f"Bearer {token}"},
-        json={"username": "alice", "message": "cancel", "language": "en-in"},
-    )
-    assert cancel_resp.status_code == 200
-    assert cancel_resp.json()["pending_transfer"] is False
+    assert data["response"] == expected_clarification
+    assert get_state_store().get_chat_history("alice")[-1].content == expected_clarification
     assert not get_state_store().has_pending_transfer("alice")
 
     with Session(engine) as session:

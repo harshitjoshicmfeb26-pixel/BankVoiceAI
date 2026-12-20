@@ -28,16 +28,20 @@ from transfers import FaceApprovalNotAllowed, InsufficientFundsError, TransferEr
 from assistant import (
     client,
     current_user_var,
+    current_user_message_var,
+    pending_clarification_var,
     current_language_var,
     last_queried_transactions,
 )
 from state_store import get_state_store
-from agents_graph import agents_graph
+from agents_graph import agents_graph, last_llm_calls_var
 from utils import (
     MPIN_MAX_FAILURES,
     _DEVANAGARI_DIGITS,
     transliterate_devanagari,
     normalize_spoken_digits,
+    extract_message_amounts_and_corrections,
+    ground_transfer_amount,
     get_user_current_state,
     get_current_user,
     verify_credential,
@@ -54,8 +58,13 @@ from translations import (
 from schemas import CancelPendingTransferRequest, ChatRequest, FacePaymentApproveRequest
 
 router = APIRouter()
+_llm_logger = logging.getLogger("bankvoiceai.llm")
 
 _ENGLISH_CANCEL_RE = re.compile(r"\b(?:cancel|abort|stop|no|nope)\b")
+_NEW_TRANSFER_INTENT_RE = re.compile(
+    r"(?:\b(?:send|transfer|pay|bhejo|rupees?|rupaye|rs\.?|inr)\b|₹|भेज|हस्तांतरण|पाठव|पैसे)",
+    re.IGNORECASE,
+)
 _DEVANAGARI_CANCEL_WORDS = {"रद्द", "नहीं", "मत", "नको", "नाही"}
 _ENGLISH_PIN_KEYWORD_RE = re.compile(r"\b(?:pin|mpin|password|otp)\b")
 _DEVANAGARI_PIN_KEYWORDS = {"पिन", "पासवर्ड"}
@@ -88,6 +97,48 @@ def _is_cancel_intent(normalized_msg: str) -> bool:
         return True
     tokens = set(_TOKEN_EXTRACT_RE.findall(normalized_msg))
     return bool(tokens.intersection(_DEVANAGARI_CANCEL_WORDS))
+
+
+def _looks_like_new_transfer_intent(message: str) -> bool:
+    return bool(_NEW_TRANSFER_INTENT_RE.search(message or ""))
+
+
+def _record_superseded_pending(username: str, old_pending: dict, http_request: Request) -> None:
+    record_audit_event(
+        "transfer_cancelled",
+        username=username,
+        channel="voice",
+        request=http_request,
+        details={
+            "reason": "superseded",
+            "pending_id": old_pending.get("pending_id"),
+            "amount": old_pending.get("amount"),
+            "recipient": old_pending.get("recipient_username"),
+        },
+    )
+
+
+def _record_clarification_requested(
+    username: str,
+    raw_message: str,
+    found_numbers: list[float],
+    proposed_amount: Optional[float],
+    reason: Optional[str],
+    http_request: Request,
+) -> None:
+    safe_msg = "[message withheld: contained a PIN]" if _contains_sensitive_pin(raw_message) else raw_message
+    record_audit_event(
+        "transfer_clarification_requested",
+        username=username,
+        channel="voice",
+        request=http_request,
+        details={
+            "message": safe_msg,
+            "numbers": found_numbers,
+            "proposed_amount": proposed_amount,
+            "reason": reason,
+        },
+    )
 
 def _build_recipient_resolution_prompt(possible: list[dict], effective_language: str) -> str:
     options_str = " or ".join([f"{pr['name']} ({pr['username']})" for pr in possible])
@@ -271,7 +322,8 @@ async def chat_endpoint(
 
         resp = None
         pin_attempt = False
-        mpin_match = re.search(r"\b(\d{4})\b", user_msg)
+        is_new_transfer_msg = _looks_like_new_transfer_intent(request.message)
+        mpin_match = None if is_new_transfer_msg else re.search(r"\b(\d{4})\b", user_msg)
 
         if _is_pending_expired(transfer_info):
             expired_pin = bool(mpin_match and not transfer_info.get("pending_recipient_resolution"))
@@ -624,6 +676,10 @@ async def chat_endpoint(
                     "pending_transfer": True,
                     "language": effective_language
                 }
+        elif _looks_like_new_transfer_intent(request.message):
+            # User issued a fresh transfer request while one was already pending;
+            # fall through to the new-request handler which will supersede or clarify.
+            resp = None
         else:
             # User sent a message but did not provide a 4-digit MPIN or cancel
             transfer_details = transfer_info
@@ -652,6 +708,14 @@ async def chat_endpoint(
             "language": effective_language,
         }
 
+    chat_start_t0 = time.perf_counter()
+    old_pending = store.get_pending_transfer(username)
+    current_user_message_var.set(request.message)
+    clarification_box: dict = {}
+    pending_clarification_var.set(clarification_box)
+    llm_calls: list[dict] = []
+    last_llm_calls_var.set(llm_calls)
+
     fallback_to_simulation = False
     api_error_msg = ""
 
@@ -673,7 +737,6 @@ async def chat_endpoint(
             history_for_graph = prune_chat_history(existing_history)
 
             # Invoke LangGraph multi-agent system with recursion guard
-            had_pending_before = store.has_pending_transfer(username)
             inputs = {
                 "messages": history_for_graph,
                 "db_user_name": db_user.name,
@@ -688,16 +751,55 @@ async def chat_endpoint(
                 response_text = str(raw_content)
             active_agent = result["active_agent_name"]
 
-            # Never trust model text when a brand-new pending transfer was created
             updated_messages = list(result["messages"])
+            clarification = clarification_box if clarification_box else None
             pending_after = store.get_pending_transfer(username)
-            if not had_pending_before and pending_after is not None:
+
+            if clarification is not None:
+                if old_pending is not None:
+                    store.delete_pending_transfer(username)
+                    _record_superseded_pending(username, old_pending, http_request)
+                response_text = get_translated_message("transfer_amount_clarification", effective_language)
+                if updated_messages and isinstance(updated_messages[-1], AIMessage):
+                    updated_messages[-1] = AIMessage(content=response_text)
+                else:
+                    updated_messages.append(AIMessage(content=response_text))
+                _record_clarification_requested(
+                    username=username,
+                    raw_message=request.message,
+                    found_numbers=clarification.get("numbers", []),
+                    proposed_amount=clarification.get("proposed_amount"),
+                    reason=clarification.get("reason"),
+                    http_request=http_request,
+                )
+                pending_after = store.get_pending_transfer(username)
+            elif pending_after is not None and (
+                old_pending is None or pending_after.get("pending_id") != old_pending.get("pending_id")
+            ):
+                if old_pending is not None:
+                    _record_superseded_pending(username, old_pending, http_request)
+                # Never trust model text when a brand-new pending transfer was created
                 response_text = _build_new_pending_transfer_message(pending_after, effective_language)
                 _audit_transfer_requested(username, request.message, pending_after, http_request)
                 if updated_messages and isinstance(updated_messages[-1], AIMessage):
                     updated_messages[-1] = AIMessage(content=response_text)
                 else:
                     updated_messages.append(AIMessage(content=response_text))
+
+            total_ms = (time.perf_counter() - chat_start_t0) * 1000.0
+            answering_models = ", ".join(
+                f"{c['node']}:{c['model']}({c['latency_ms']}ms)" for c in llm_calls
+            ) or "none"
+            _llm_logger.info(
+                "Chat /api/chat completed user=%s agent=%s models=[%s] total_latency_ms=%.1f",
+                username,
+                active_agent,
+                answering_models,
+                total_ms,
+            )
+            current_user_message_var.set(None)
+            pending_clarification_var.set(None)
+            last_llm_calls_var.set(None)
 
             # Save the updated messages list back to state store
             store.replace_chat_history(username, updated_messages)
@@ -759,14 +861,58 @@ async def chat_endpoint(
 
     if not client or fallback_to_simulation:
         sim_agent = None
-        had_pending_before = store.has_pending_transfer(username)
+        sim_clarification = None
         user_msg = request.message.lower()
         response_text = ""
         
         if "send" in user_msg or "transfer" in user_msg or "भेज" in user_msg or "हस्तांतरण" in user_msg or "पाठव" in user_msg or "पैसे" in user_msg:
-            amount_match = re.search(r"(\d+(\.\d+)?)", user_msg)
-            amount = float(amount_match.group(1)) if amount_match else 50.0
-            
+            found_amounts, correction_near = extract_message_amounts_and_corrections(request.message)
+            unique_amounts = []
+            for _amt in found_amounts:
+                if not any(math.isclose(_amt, _ex, abs_tol=1e-6) for _ex in unique_amounts):
+                    unique_amounts.append(_amt)
+
+            if correction_near or len(unique_amounts) != 1 or unique_amounts[0] <= 0:
+                clar_reason = (
+                    "correction_near_number"
+                    if correction_near
+                    else ("no_amount" if not unique_amounts else "multiple_amounts")
+                )
+                if old_pending is not None:
+                    store.delete_pending_transfer(username)
+                    _record_superseded_pending(username, old_pending, http_request)
+                response_text = api_error_msg + get_translated_message("transfer_amount_clarification", effective_language)
+                _record_clarification_requested(
+                    username=username,
+                    raw_message=request.message,
+                    found_numbers=found_amounts,
+                    proposed_amount=found_amounts[0] if found_amounts else None,
+                    reason=clar_reason,
+                    http_request=http_request,
+                )
+                sim_agent = "Simulation (Account Specialist)"
+                total_ms = (time.perf_counter() - chat_start_t0) * 1000.0
+                _llm_logger.info(
+                    "Chat /api/chat completed user=%s agent=%s models=[simulation] total_latency_ms=%.1f",
+                    username,
+                    sim_agent,
+                    total_ms,
+                )
+                current_user_message_var.set(None)
+                pending_clarification_var.set(None)
+                last_llm_calls_var.set(None)
+                clar_resp = {
+                    "response": response_text,
+                    "state": get_user_current_state(username, session),
+                    "pending_transfer": False,
+                    "queried_transactions": None,
+                    "active_agent": sim_agent,
+                    "language": effective_language,
+                }
+                add_to_history(username, request.message, clar_resp["response"])
+                return clar_resp
+
+            amount = unique_amounts[0]
             source = "checking" if ("checking" in user_msg or "चालू" in user_msg) else "savings"
             
             # Extract recipient dynamically using phonetic transliteration and fuzzy matching
@@ -998,9 +1144,24 @@ async def chat_endpoint(
                 sim_agent = "Simulation (Support Specialist)"
 
         pending_after = store.get_pending_transfer(username)
-        if not had_pending_before and pending_after is not None:
+        if pending_after is not None and (
+            old_pending is None or pending_after.get("pending_id") != old_pending.get("pending_id")
+        ):
+            if old_pending is not None:
+                _record_superseded_pending(username, old_pending, http_request)
             response_text = _build_new_pending_transfer_message(pending_after, effective_language)
             _audit_transfer_requested(username, request.message, pending_after, http_request)
+
+        total_ms = (time.perf_counter() - chat_start_t0) * 1000.0
+        _llm_logger.info(
+            "Chat /api/chat completed user=%s agent=%s models=[simulation] total_latency_ms=%.1f",
+            username,
+            sim_agent,
+            total_ms,
+        )
+        current_user_message_var.set(None)
+        pending_clarification_var.set(None)
+        last_llm_calls_var.set(None)
 
         resp = _attach_pending_metadata(
             {
