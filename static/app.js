@@ -354,7 +354,10 @@ const translations = {
         'pm-reason-over-rolling-cap': 'MPIN needed: you have used Rs {rolling_total} of your Rs {face_only_cap} face-only limit in the last 24 hours.',
         'pm-countdown': 'Approving Rs {amount} to {recipient} in {seconds}...',
         'pm-done-summary': 'Done. Rs {amount} sent to {recipient}.',
-        'pm-cancelled-retry': 'Cancelled. Please say the amount again.'
+        'pm-cancelled-retry': 'Cancelled. Please say the amount again.',
+        'pm-confirm-prompt': 'Rs {amount} to {recipient}. Say yes to confirm.',
+        'pm-say-yes-status': 'Say "Yes" or click Approve to confirm. Say "Cancel" to stop.',
+        'pm-no-confirmation': 'No confirmation received. Payment cancelled.'
     },
     'hi-IN': {
         'tab-login-btn': 'सुरक्षित लॉगिन',
@@ -475,7 +478,10 @@ const translations = {
         'pm-reason-over-rolling-cap': 'MPIN आवश्यक है: आपने पिछले 24 घंटों में अपनी Rs {face_only_cap} की फेस-ओनली सीमा में से Rs {rolling_total} का उपयोग किया है।',
         'pm-countdown': '{recipient} को Rs {amount} की स्वीकृति {seconds} सेकंड में...',
         'pm-done-summary': 'हो गया। {recipient} को Rs {amount} भेजे गए।',
-        'pm-cancelled-retry': 'रद्द कर दिया गया। कृपया राशि फिर से बोलें।'
+        'pm-cancelled-retry': 'रद्द कर दिया गया। कृपया राशि फिर से बोलें।',
+        'pm-confirm-prompt': '{recipient} को Rs {amount}। पुष्टि करने के लिए हां बोलें।',
+        'pm-say-yes-status': 'पुष्टि करने के लिए "हां" बोलें या स्वीकृत पर क्लिक करें। रोकने के लिए "रद्द" बोलें।',
+        'pm-no-confirmation': 'कोई पुष्टि प्राप्त नहीं हुई। भुगतान रद्द कर दिया गया।'
     },
     'mr-IN': {
         'tab-login-btn': 'सुरक्षित लॉगिन',
@@ -596,7 +602,10 @@ const translations = {
         'pm-reason-over-rolling-cap': 'MPIN आवश्यक आहे: तुम्ही गेल्या 24 तासांत तुमच्या Rs {face_only_cap} च्या फेस-ओनली मर्यादेपैकी Rs {rolling_total} वापरले आहेत.',
         'pm-countdown': '{recipient} यांना Rs {amount} मंजूर होत आहेत ({seconds})...',
         'pm-done-summary': 'झाले. {recipient} यांना Rs {amount} पाठवले.',
-        'pm-cancelled-retry': 'रद्द केले. कृपया रक्कम पुन्हा सांगा.'
+        'pm-cancelled-retry': 'रद्द केले. कृपया रक्कम पुन्हा सांगा.',
+        'pm-confirm-prompt': '{recipient} यांना Rs {amount}. पुष्टी करण्यासाठी होय म्हणा.',
+        'pm-say-yes-status': 'पुष्टी करण्यासाठी "होय" म्हणा किंवा मंजूर वर क्लिक करा. थांबवण्यासाठी "रद्द" म्हणा.',
+        'pm-no-confirmation': 'कोणतीही पुष्टी मिळाली नाही. पेमेंट रद्द केले.'
     }
 };
 
@@ -824,14 +833,36 @@ if (SpeechRecognition) {
     };
 
     recognition.onresult = async (event) => {
-        const transcript = event.results[0][0].transcript;
         if (paymentModalState || activeSpeechMode === 'payment_cancel') {
-            debugSpeechLog('modal recognition result', transcript);
-            if (paymentModalState && !paymentModalInFlight && isModalStopTranscript(transcript, paymentModalState.amount)) {
-                handlePaymentModalCancel({ spokenStop: true });
+            for (let rIdx = event.resultIndex; rIdx < event.results.length; rIdx++) {
+                const res = event.results[rIdx];
+                const alts = [];
+                const altCount = Math.min(res.length, 3);
+                for (let aIdx = 0; aIdx < altCount; aIdx++) {
+                    if (res[aIdx] && res[aIdx].transcript) {
+                        alts.push(res[aIdx].transcript);
+                    }
+                }
+                debugSpeechLog('modal recognition result', { isFinal: res.isFinal, alts });
+                if (!paymentModalState || paymentModalInFlight) return;
+                if (alts.some(alt => isModalStopTranscript(alt, paymentModalState.amount))) {
+                    handlePaymentModalCancel({ spokenStop: true });
+                    return;
+                }
+                if (
+                    res.isFinal &&
+                    paymentModalState.required === 'face' &&
+                    !paymentModalConfirmed &&
+                    alts.some(alt => isModalConfirmTranscript(alt))
+                ) {
+                    confirmAndCaptureChatPayment();
+                    return;
+                }
             }
             return;
-        } else if (activeSpeechMode === 'assistant') {
+        }
+        const transcript = event.results[0][0].transcript;
+        if (activeSpeechMode === 'assistant') {
             handleUserSpeech(transcript);
         } else if (activeSpeechMode === 'login') {
             voiceLoginStatus.textContent = "Processing voice print...";
@@ -1767,15 +1798,12 @@ async function handleUserSpeech(text) {
                 deferCountdown: true
             });
             const spokenPrompt = (data.required_approval === 'face')
-                ? getPaymentText('pm-summary', {
+                ? getPaymentText('pm-confirm-prompt', {
                     amount: formatPaymentAmountDisplay(pendingSummary.amount),
                     recipient: pendingSummary.recipientName
                 })
                 : data.response;
             speakText(spokenPrompt, () => {
-                if ('speechSynthesis' in window) {
-                    window.speechSynthesis.cancel();
-                }
                 onPaymentPromptSpoken();
             });
         } else {
@@ -3928,23 +3956,29 @@ const paymentFaceCancelBtn = document.getElementById('payment-face-cancel-btn');
 const paymentFaceTryAgainBtn = document.getElementById('payment-face-try-again-btn');
 const paymentFaceApproveBtn = document.getElementById('payment-face-approve-btn');
 
-const PAYMENT_COUNTDOWN_SECONDS = {
-    chat: 5,
-    quick_transfer: 3
-};
+const QUICK_TRANSFER_COUNTDOWN_SECONDS = 3;
+const VOICE_PAYMENT_CONFIRM_TIMEOUT_SECONDS = 15;
 
 let paymentModalState = null;
 let paymentModalStream = null;
 let paymentModalCountdownTimer = null;
+let paymentModalConfirmTimeoutTimer = null;
 let paymentModalCameraReady = false;
 let paymentModalPromptFinished = true;
 let paymentModalCaptureCancelled = false;
 let paymentModalInFlight = false;
+let paymentModalConfirmed = false;
 let modalRecognitionRestartTimer = null;
 
 const _MODAL_STOP_EN_RE = /\b(cancel|abort|stop|no|nope|wrong|galat|not|nahin|nahi|nako|ruko|thamba|thamb)\b/i;
 const _MODAL_STOP_INDIC_WORDS = [
     'रद्द', 'नहीं', 'नही', 'मत', 'नको', 'नाही', 'गलत', 'रुको', 'थांबा', 'थांब', 'कैंसल', 'कॅन्सल'
+];
+const _MODAL_CONFIRM_PHRASE_RE = /\b(?:ji\s+haan|theek\s+hai|thik\s+hai)\b/i;
+const _MODAL_CONFIRM_WORD_RE = /\b(yes|yeah|yep|confirm|confirmed|ok|okay|haan|ha|han|ho|hoy|chalel)\b/i;
+const _MODAL_CONFIRM_INDIC_PHRASES = ['जी हां', 'जी हाँ', 'ठीक है'];
+const _MODAL_CONFIRM_INDIC_WORDS = [
+    'हां', 'हाँ', 'हो', 'होय', 'चालेल', 'कन्फर्म', 'ओके', 'यस'
 ];
 const _MODAL_DEVANAGARI_DIGITS_MAP = {
     '०': '0', '१': '1', '२': '2', '३': '3', '४': '4',
@@ -4040,6 +4074,43 @@ function isModalStopTranscript(transcript, modalAmount) {
     return false;
 }
 
+function isModalConfirmTranscript(transcript) {
+    if (!transcript) return false;
+    const lowered = String(transcript).toLowerCase().trim();
+    if (_MODAL_CONFIRM_PHRASE_RE.test(lowered)) return true;
+    if (_MODAL_CONFIRM_WORD_RE.test(lowered)) return true;
+    if (_MODAL_CONFIRM_INDIC_PHRASES.some(p => lowered.includes(p))) return true;
+    const tokens = lowered.split(/[\s,।!?.]+/).filter(Boolean);
+    return tokens.some(tok => _MODAL_CONFIRM_INDIC_WORDS.includes(tok));
+}
+
+function clearPaymentModalConfirmTimeout() {
+    if (paymentModalConfirmTimeoutTimer) {
+        clearTimeout(paymentModalConfirmTimeoutTimer);
+        paymentModalConfirmTimeoutTimer = null;
+    }
+}
+
+function startPaymentModalConfirmTimeout() {
+    clearPaymentModalConfirmTimeout();
+    if (!paymentModalState || paymentModalState.mode !== 'chat' || paymentModalInFlight || paymentModalConfirmed) {
+        return;
+    }
+    const targetPendingId = paymentModalState.pendingId;
+    paymentModalConfirmTimeoutTimer = setTimeout(() => {
+        paymentModalConfirmTimeoutTimer = null;
+        if (
+            paymentModalState &&
+            paymentModalState.mode === 'chat' &&
+            paymentModalState.pendingId === targetPendingId &&
+            !paymentModalInFlight &&
+            !paymentModalConfirmed
+        ) {
+            handlePaymentModalCancel({ timeout: true });
+        }
+    }, VOICE_PAYMENT_CONFIRM_TIMEOUT_SECONDS * 1000);
+}
+
 function clearModalRecognitionRestartTimer() {
     if (modalRecognitionRestartTimer) {
         clearTimeout(modalRecognitionRestartTimer);
@@ -4063,9 +4134,12 @@ function startModalCancelRecognition(retryCount = 0) {
     clearModalRecognitionRestartTimer();
     activeSpeechMode = 'payment_cancel';
     try {
+        recognition.continuous = true;
+        recognition.interimResults = true;
+        recognition.maxAlternatives = 3;
         recognition.lang = selectedLanguage;
         recognition.start();
-        debugSpeechLog('modal listening started');
+        debugSpeechLog('modal listening started (continuous, interim, maxAlt=3)');
     } catch (err) {
         debugSpeechLog('modal recognition.start error', err && err.name, retryCount);
         if (err && err.name === 'InvalidStateError' && retryCount === 0) {
@@ -4084,6 +4158,9 @@ function stopModalCancelRecognition() {
     if (activeSpeechMode === 'payment_cancel') {
         activeSpeechMode = 'assistant';
         if (typeof recognition !== 'undefined' && recognition) {
+            recognition.continuous = false;
+            recognition.interimResults = false;
+            recognition.maxAlternatives = 1;
             try { recognition.abort(); } catch (_) {}
         }
     }
@@ -4128,6 +4205,7 @@ function stopPaymentModalCamera(markCancelled = true) {
 }
 
 function closePaymentFaceModal() {
+    clearPaymentModalConfirmTimeout();
     stopModalCancelRecognition();
     stopPaymentModalCamera(true);
     if (paymentFaceMpinInput) paymentFaceMpinInput.value = '';
@@ -4147,13 +4225,33 @@ function closePaymentFaceModal() {
     }
     paymentModalState = null;
     paymentModalInFlight = false;
+    paymentModalConfirmed = false;
     paymentModalPromptFinished = true;
     setPaymentActionButtonsDisabled(false);
     if (paymentFaceModal) paymentFaceModal.classList.add('hidden');
 }
 
+function confirmAndCaptureChatPayment() {
+    if (!paymentModalState || paymentModalInFlight) return;
+    paymentModalConfirmed = true;
+    paymentModalPromptFinished = true;
+    clearPaymentModalConfirmTimeout();
+    if ('speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+    }
+    if (paymentModalCameraReady && paymentModalStream) {
+        captureAndSubmitPaymentModal({ confirmed: true });
+    } else if (paymentFaceStatus) {
+        paymentFaceStatus.textContent = getPaymentText('pm-hold-still');
+        paymentFaceStatus.className = 'face-login-status processing';
+    }
+}
+
 function startPaymentModalCountdown() {
-    if (!paymentModalState || !paymentModalCameraReady || !paymentModalPromptFinished || paymentModalInFlight) {
+    if (!paymentModalState || paymentModalState.mode !== 'quick_transfer') {
+        return;
+    }
+    if (!paymentModalCameraReady || !paymentModalPromptFinished || paymentModalInFlight) {
         return;
     }
     clearPaymentModalCountdown();
@@ -4163,7 +4261,7 @@ function startPaymentModalCountdown() {
         paymentModalAmountHero.classList.remove('hidden');
     }
 
-    let secondsLeft = PAYMENT_COUNTDOWN_SECONDS[paymentModalState.mode] || PAYMENT_COUNTDOWN_SECONDS.chat;
+    let secondsLeft = QUICK_TRANSFER_COUNTDOWN_SECONDS;
     const renderTick = () => {
         if (!paymentModalState || paymentModalCaptureCancelled || paymentModalInFlight) {
             clearPaymentModalCountdown();
@@ -4196,7 +4294,29 @@ function startPaymentModalCountdown() {
 }
 
 function maybeBeginCountdownOrPromptMpin() {
-    if (!paymentModalState || !paymentModalCameraReady || !paymentModalPromptFinished || paymentModalInFlight) {
+    if (!paymentModalState || !paymentModalCameraReady || paymentModalInFlight) {
+        return;
+    }
+    if (paymentModalState.mode === 'chat') {
+        if (paymentModalConfirmed) {
+            captureAndSubmitPaymentModal({ confirmed: true });
+            return;
+        }
+        if (paymentModalState.required === 'face+mpin') {
+            if (paymentFaceStatus) {
+                paymentFaceStatus.textContent = getPaymentText('pm-enter-mpin-first');
+                paymentFaceStatus.className = 'face-login-status';
+            }
+            if (paymentFaceMpinInput) paymentFaceMpinInput.focus();
+        } else {
+            if (paymentFaceStatus) {
+                paymentFaceStatus.textContent = getPaymentText('pm-say-yes-status');
+                paymentFaceStatus.className = 'face-login-status processing';
+            }
+        }
+        return;
+    }
+    if (!paymentModalPromptFinished) {
         return;
     }
     if (paymentModalState.required === 'face+mpin') {
@@ -4219,7 +4339,16 @@ function onPaymentPromptSpoken() {
     if (!paymentModalState) return;
     paymentModalPromptFinished = true;
     startModalCancelRecognition();
-    maybeBeginCountdownOrPromptMpin();
+    if (paymentModalState.mode === 'chat') {
+        if (!paymentModalConfirmed) {
+            startPaymentModalConfirmTimeout();
+        }
+        if (paymentModalCameraReady) {
+            maybeBeginCountdownOrPromptMpin();
+        }
+    } else {
+        maybeBeginCountdownOrPromptMpin();
+    }
 }
 
 function triggerPaymentMpinFallback(noticeText = '') {
@@ -4284,9 +4413,18 @@ async function startPaymentModalCamera() {
     }
 }
 
-async function captureAndSubmitPaymentModal() {
+async function captureAndSubmitPaymentModal(options = {}) {
     if (paymentModalInFlight || !paymentModalState) return;
     clearPaymentModalCountdown();
+    clearPaymentModalConfirmTimeout();
+
+    const isConfirmed = Boolean(
+        (options && options.confirmed) || paymentModalConfirmed || paymentModalState.mode !== 'chat'
+    );
+    if (paymentModalState.mode === 'chat' && !isConfirmed) {
+        startPaymentModalConfirmTimeout();
+        return;
+    }
 
     if (paymentModalState.required === 'face+mpin') {
         const mpinVal = paymentFaceMpinInput ? paymentFaceMpinInput.value.trim() : '';
@@ -4296,12 +4434,19 @@ async function captureAndSubmitPaymentModal() {
                 paymentFaceStatus.className = 'face-login-status error';
             }
             if (paymentFaceMpinInput) paymentFaceMpinInput.focus();
+            if (paymentModalState.mode === 'chat') {
+                paymentModalConfirmed = false;
+                startPaymentModalConfirmTimeout();
+            }
             return;
         }
     }
 
     if (!paymentModalStream) {
         paymentModalPromptFinished = true;
+        if (paymentModalState.mode === 'chat' && isConfirmed) {
+            paymentModalConfirmed = true;
+        }
         await startPaymentModalCamera();
         return;
     }
@@ -4316,6 +4461,7 @@ async function captureAndSubmitPaymentModal() {
     }
 
     let requestState = paymentModalState;
+    let shouldRestartAfterFailure = false;
     try {
         const captureResult = await captureFaceFrames(
             paymentFaceVideo,
@@ -4335,6 +4481,7 @@ async function captureAndSubmitPaymentModal() {
                 paymentFaceStatus.className = 'face-login-status error';
             }
             if (paymentFaceTryAgainBtn) paymentFaceTryAgainBtn.classList.remove('hidden');
+            shouldRestartAfterFailure = true;
             return;
         }
 
@@ -4349,7 +4496,8 @@ async function captureAndSubmitPaymentModal() {
             endpoint = '/api/transfers/approve-face';
             payload = {
                 pending_id: requestState.pendingId,
-                frames: captureResult.frames
+                frames: captureResult.frames,
+                confirmed: true
             };
         } else {
             endpoint = '/api/payments/transfer';
@@ -4384,7 +4532,7 @@ async function captureAndSubmitPaymentModal() {
                     paymentFaceStatus.className = 'face-login-status error';
                 }
                 if (paymentFaceTryAgainBtn) paymentFaceTryAgainBtn.classList.remove('hidden');
-                if (requestState) startModalCancelRecognition();
+                shouldRestartAfterFailure = true;
                 return;
             }
             if (response.status === 409) {
@@ -4437,7 +4585,7 @@ async function captureAndSubmitPaymentModal() {
                 paymentFaceStatus.className = 'face-login-status error';
             }
             if (paymentFaceTryAgainBtn) paymentFaceTryAgainBtn.classList.remove('hidden');
-            if (requestState) startModalCancelRecognition();
+            shouldRestartAfterFailure = true;
             return;
         }
 
@@ -4481,10 +4629,17 @@ async function captureAndSubmitPaymentModal() {
             paymentFaceStatus.className = 'face-login-status error';
         }
         if (paymentFaceTryAgainBtn) paymentFaceTryAgainBtn.classList.remove('hidden');
-        if (requestState) startModalCancelRecognition();
+        shouldRestartAfterFailure = true;
     } finally {
         paymentModalInFlight = false;
         setPaymentActionButtonsDisabled(false);
+        if (shouldRestartAfterFailure && paymentModalState) {
+            if (paymentModalState.mode === 'chat') {
+                paymentModalConfirmed = false;
+                startPaymentModalConfirmTimeout();
+            }
+            startModalCancelRecognition();
+        }
     }
 }
 
@@ -4556,6 +4711,9 @@ async function openPaymentFaceModal(config) {
 
     paymentFaceModal.classList.remove('hidden');
     startModalCancelRecognition();
+    if (paymentModalState.mode === 'chat' && !config.deferCountdown) {
+        startPaymentModalConfirmTimeout();
+    }
     await startPaymentModalCamera();
 }
 
@@ -4564,9 +4722,16 @@ if (paymentFaceMpinInput) {
         if (!paymentModalState || paymentModalState.required !== 'face+mpin') return;
         if (paymentModalInFlight) return;
         if (/^\d{4}$/.test(paymentFaceMpinInput.value.trim())) {
-            maybeBeginCountdownOrPromptMpin();
+            if (paymentModalState.mode === 'chat') {
+                confirmAndCaptureChatPayment();
+            } else {
+                maybeBeginCountdownOrPromptMpin();
+            }
         } else {
             clearPaymentModalCountdown();
+            if (paymentModalState.mode === 'chat') {
+                paymentModalConfirmed = false;
+            }
             if (paymentFaceStatus && paymentModalCameraReady) {
                 paymentFaceStatus.textContent = getPaymentText('pm-enter-mpin-first');
                 paymentFaceStatus.className = 'face-login-status';
@@ -4577,8 +4742,13 @@ if (paymentFaceMpinInput) {
 
 if (paymentFaceApproveBtn) {
     paymentFaceApproveBtn.addEventListener('click', async () => {
-        paymentModalPromptFinished = true;
-        await captureAndSubmitPaymentModal();
+        if (!paymentModalState || paymentModalInFlight) return;
+        if (paymentModalState.mode === 'chat') {
+            confirmAndCaptureChatPayment();
+        } else {
+            paymentModalPromptFinished = true;
+            await captureAndSubmitPaymentModal({ confirmed: true });
+        }
     });
 }
 
@@ -4586,6 +4756,10 @@ if (paymentFaceTryAgainBtn) {
     paymentFaceTryAgainBtn.addEventListener('click', async () => {
         if (paymentModalInFlight || !paymentModalState) return;
         paymentModalPromptFinished = true;
+        if (paymentModalState.mode === 'chat') {
+            paymentModalConfirmed = false;
+            startPaymentModalConfirmTimeout();
+        }
         await startPaymentModalCamera();
     });
 }
@@ -4598,6 +4772,7 @@ if (paymentFaceMpinFallbackBtn) {
 
 async function handlePaymentModalCancel(options = {}) {
     const spokenStop = Boolean(options && options.spokenStop);
+    const timedOut = Boolean(options && options.timeout);
     const mode = paymentModalState ? paymentModalState.mode : null;
     const pendingId = paymentModalState ? paymentModalState.pendingId : null;
     closePaymentFaceModal();
@@ -4605,6 +4780,10 @@ async function handlePaymentModalCancel(options = {}) {
     if ('speechSynthesis' in window) {
         window.speechSynthesis.cancel();
     }
+
+    const customReplyKey = timedOut
+        ? 'pm-no-confirmation'
+        : (spokenStop ? 'pm-cancelled-retry' : null);
 
     if (mode === 'chat') {
         if (mpinInputWrapper) mpinInputWrapper.classList.add('hidden');
@@ -4621,8 +4800,8 @@ async function handlePaymentModalCancel(options = {}) {
                 }
                 if (resp.ok) {
                     const data = await resp.json();
-                    const replyMsg = spokenStop
-                        ? getPaymentText('pm-cancelled-retry')
+                    const replyMsg = customReplyKey
+                        ? getPaymentText(customReplyKey)
                         : (data.response || 'Transfer cancelled.');
                     appendAssistantChatMessage(replyMsg);
                     if (data.state) updateDashboard(data.state);
@@ -4632,8 +4811,8 @@ async function handlePaymentModalCancel(options = {}) {
             } catch (_) {}
         }
     }
-    if (spokenStop) {
-        speakText(getPaymentText('pm-cancelled-retry'));
+    if (customReplyKey) {
+        speakText(getPaymentText(customReplyKey));
     }
 }
 

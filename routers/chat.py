@@ -1226,6 +1226,9 @@ async def approve_pending_transfer_with_face(
         )
         raise HTTPException(status_code=410, detail="This transfer request expired. Please ask again.")
 
+    if not request.confirmed:
+        raise HTTPException(status_code=400, detail="Confirmation required.")
+
     amount = float(tx_info["amount"])
     source = tx_info["source_account"]
     recipient_uname = tx_info["recipient_username"]

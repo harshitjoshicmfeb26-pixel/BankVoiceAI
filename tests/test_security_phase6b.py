@@ -178,7 +178,7 @@ def test_per_user_rate_limits_and_retry_after_headers(client, monkeypatch):
         r = client.post(
             "/api/transfers/approve-face",
             headers={"Authorization": f"Bearer {bob_token}"},
-            json={"pending_id": pid, "frames": [frame]},
+            json={"pending_id": pid, "frames": [frame], "confirmed": True},
         )
         assert r.status_code == 403
     for _ in range(5):
@@ -198,7 +198,7 @@ def test_per_user_rate_limits_and_retry_after_headers(client, monkeypatch):
     limited_pay = client.post(
         "/api/transfers/approve-face",
         headers={"Authorization": f"Bearer {bob_token}"},
-        json={"pending_id": pid, "frames": [frame]},
+        json={"pending_id": pid, "frames": [frame], "confirmed": True},
     )
     assert limited_pay.status_code == 429
     assert limited_pay.json()["detail"] == rate_limit.RATE_LIMIT_MESSAGE
@@ -304,14 +304,14 @@ def test_audit_records_all_transfer_reset_auth_and_lockout_events(client, monkey
     assert client.post(
         "/api/transfers/approve-face",
         headers={"Authorization": f"Bearer {token}"},
-        json={"pending_id": pid1, "frames": [frame]},
+        json={"pending_id": pid1, "frames": [frame], "confirmed": True},
     ).status_code == 403
 
     _stub_face_verify(monkeypatch, identity_passed=True, liveness_passed=True, reason="ok")
     ok_face = client.post(
         "/api/transfers/approve-face",
         headers={"Authorization": f"Bearer {token}"},
-        json={"pending_id": pid1, "frames": [frame]},
+        json={"pending_id": pid1, "frames": [frame], "confirmed": True},
     )
     assert ok_face.status_code == 200
 

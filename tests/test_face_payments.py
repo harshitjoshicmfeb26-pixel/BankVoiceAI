@@ -100,7 +100,7 @@ def test_face_only_success_at_5000_and_requires_mpin_at_5001(client, monkeypatch
     ok = client.post(
         "/api/transfers/approve-face",
         headers={"Authorization": f"Bearer {token}"},
-        json={"pending_id": pending_5000["pending_id"], "frames": [frame]},
+        json={"pending_id": pending_5000["pending_id"], "frames": [frame], "confirmed": True},
     )
     assert ok.status_code == 200
     body = ok.json()
@@ -132,7 +132,7 @@ def test_face_only_success_at_5000_and_requires_mpin_at_5001(client, monkeypatch
     no_mpin = client.post(
         "/api/transfers/approve-face",
         headers={"Authorization": f"Bearer {token}"},
-        json={"pending_id": pending_5001["pending_id"], "frames": [frame]},
+        json={"pending_id": pending_5001["pending_id"], "frames": [frame], "confirmed": True},
     )
     assert no_mpin.status_code == 400
     assert no_mpin.json()["detail"] == "MPIN required for this transfer."
@@ -140,7 +140,7 @@ def test_face_only_success_at_5000_and_requires_mpin_at_5001(client, monkeypatch
     wrong_mpin = client.post(
         "/api/transfers/approve-face",
         headers={"Authorization": f"Bearer {token}"},
-        json={"pending_id": pending_5001["pending_id"], "frames": [frame], "mpin": "9999"},
+        json={"pending_id": pending_5001["pending_id"], "frames": [frame], "mpin": "9999", "confirmed": True},
     )
     assert wrong_mpin.status_code == 400
     assert wrong_mpin.json()["detail"] == "Incorrect MPIN."
@@ -148,7 +148,7 @@ def test_face_only_success_at_5000_and_requires_mpin_at_5001(client, monkeypatch
     good_5001 = client.post(
         "/api/transfers/approve-face",
         headers={"Authorization": f"Bearer {token}"},
-        json={"pending_id": pending_5001["pending_id"], "frames": [frame], "mpin": "1111"},
+        json={"pending_id": pending_5001["pending_id"], "frames": [frame], "mpin": "1111", "confirmed": True},
     )
     assert good_5001.status_code == 200
     assert good_5001.json()["auth_method"] == "face+mpin"
@@ -388,7 +388,7 @@ def test_pending_transfer_mismatch_expiry_and_single_use(client, monkeypatch):
     ok = client.post(
         "/api/transfers/approve-face",
         headers={"Authorization": f"Bearer {token}"},
-        json={"pending_id": pending["pending_id"], "frames": [frame]},
+        json={"pending_id": pending["pending_id"], "frames": [frame], "confirmed": True},
     )
     assert ok.status_code == 200
     assert not get_state_store().has_pending_transfer("alice")
@@ -396,7 +396,7 @@ def test_pending_transfer_mismatch_expiry_and_single_use(client, monkeypatch):
     reuse = client.post(
         "/api/transfers/approve-face",
         headers={"Authorization": f"Bearer {token}"},
-        json={"pending_id": pending["pending_id"], "frames": [frame]},
+        json={"pending_id": pending["pending_id"], "frames": [frame], "confirmed": True},
     )
     assert reuse.status_code == 404
 
@@ -408,7 +408,7 @@ def test_pending_transfer_mismatch_expiry_and_single_use(client, monkeypatch):
     exp_resp = client.post(
         "/api/transfers/approve-face",
         headers={"Authorization": f"Bearer {token}"},
-        json={"pending_id": pending_exp1["pending_id"], "frames": [frame]},
+        json={"pending_id": pending_exp1["pending_id"], "frames": [frame], "confirmed": True},
     )
     assert exp_resp.status_code == 410
     assert exp_resp.json()["detail"] == "This transfer request expired. Please ask again."
@@ -448,7 +448,7 @@ def test_liveness_vs_identity_failures_and_3rd_failure_409_keeps_typed_mpin_work
         live_fail = client.post(
             "/api/transfers/approve-face",
             headers={"Authorization": f"Bearer {token}"},
-            json={"pending_id": pid, "frames": [frame]},
+            json={"pending_id": pid, "frames": [frame], "confirmed": True},
         )
         assert live_fail.status_code == 403
         assert live_fail.json() == {
@@ -467,7 +467,7 @@ def test_liveness_vs_identity_failures_and_3rd_failure_409_keeps_typed_mpin_work
         r = client.post(
             "/api/transfers/approve-face",
             headers={"Authorization": f"Bearer {token}"},
-            json={"pending_id": pid, "frames": [frame]},
+            json={"pending_id": pid, "frames": [frame], "confirmed": True},
         )
         assert r.status_code == 403
         assert r.json() == {
@@ -486,7 +486,7 @@ def test_liveness_vs_identity_failures_and_3rd_failure_409_keeps_typed_mpin_work
     third = client.post(
         "/api/transfers/approve-face",
         headers={"Authorization": f"Bearer {token}"},
-        json={"pending_id": pid, "frames": [frame]},
+        json={"pending_id": pid, "frames": [frame], "confirmed": True},
     )
     assert third.status_code == 409
     assert third.json()["detail"] == "Please confirm with your MPIN instead."

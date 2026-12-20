@@ -256,3 +256,36 @@ def test_new_transfer_request_or_clarification_supersedes_old_pending_transfer(c
         json={"pending_id": pid_2, "frames": ["dummy"]},
     )
     assert old_approve_resp_2.status_code == 404
+
+
+def test_approve_face_requires_confirmed_true(client, monkeypatch):
+    monkeypatch.setattr(chat_router, "client", None)
+    token = _login_user(client, "alice")
+
+    resp = client.post(
+        "/api/chat",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"username": "alice", "message": "send 200 to bob", "language": "en-in"},
+    )
+    assert resp.status_code == 200
+    pid = resp.json()["pending_id"]
+
+    # Omitting confirmed -> 400 "Confirmation required." and pending remains intact
+    no_confirm = client.post(
+        "/api/transfers/approve-face",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"pending_id": pid, "frames": ["dummy"]},
+    )
+    assert no_confirm.status_code == 400
+    assert no_confirm.json()["detail"] == "Confirmation required."
+    assert get_state_store().has_pending_transfer("alice")
+
+    # Explicit confirmed: False -> 400 "Confirmation required." and pending remains intact
+    false_confirm = client.post(
+        "/api/transfers/approve-face",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"pending_id": pid, "frames": ["dummy"], "confirmed": False},
+    )
+    assert false_confirm.status_code == 400
+    assert false_confirm.json()["detail"] == "Confirmation required."
+    assert get_state_store().has_pending_transfer("alice")

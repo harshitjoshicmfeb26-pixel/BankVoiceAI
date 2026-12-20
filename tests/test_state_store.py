@@ -224,7 +224,7 @@ def test_api_restart_preserves_pending_transfer_and_approves(client, monkeypatch
         approve_resp = client.post(
             "/api/transfers/approve-face",
             headers={"Authorization": f"Bearer {token}"},
-            json={"pending_id": pending_id, "frames": ["dummy-b64"]},
+            json={"pending_id": pending_id, "frames": ["dummy-b64"], "confirmed": True},
         )
         assert approve_resp.status_code == 200
         assert approve_resp.json()["success"] is True
