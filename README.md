@@ -1,5 +1,7 @@
 # NidhiVani AI (BankVoiceAI)
 
+[![CI](https://github.com/harshitjoshicmfeb26-pixel/BankVoiceAI/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/harshitjoshicmfeb26-pixel/BankVoiceAI/actions/workflows/ci.yml)
+
 NidhiVani AI is a cutting-edge, voice-first digital banking assistant built for Indian banking ecosystems. It combines a sleek glassmorphic conversational interface with advanced biometric authentication, multi-agent LangGraph orchestration, local PostgreSQL knowledge retrieval, and resilient Google Gemini multi-model failover.
 
 ---
