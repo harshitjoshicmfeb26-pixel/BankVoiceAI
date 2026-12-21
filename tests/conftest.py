@@ -112,11 +112,19 @@ def _install_offline_llm_stub() -> None:
 _install_offline_llm_stub()
 
 # Safe to import application modules now
+from sqlalchemy import inspect as sa_inspect  # noqa: E402
 import main as app_main  # noqa: E402
 from database import engine, init_db  # noqa: E402
+from scripts.migrate_7a_paise import migrate_paise  # noqa: E402
 from state_store import get_state_store  # noqa: E402
 
 assert (engine.url.database or "").endswith("_test"), "Refusing to run tests on non-_test database"
+
+# Upgrade pre-existing test schema cleanly if it still has legacy float money columns
+if "user" in sa_inspect(engine).get_table_names():
+    _test_user_cols = {c["name"] for c in sa_inspect(engine).get_columns("user")}
+    if "savings_balance" in _test_user_cols and "savings_balance_paise" not in _test_user_cols:
+        migrate_paise(engine)
 
 # Initialize schema, pgvector embeddings, and seed data once for the test DB
 init_db()

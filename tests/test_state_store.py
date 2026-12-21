@@ -36,10 +36,10 @@ def test_pending_transfer_ttl_expiry_and_redis_prefix(backend):
     store, _ = _make_store(backend)
     store.set_pending_transfer(
         "Alice",
-        {"pending_id": "pid-ttl", "amount": 250.0, "face_failures": 0},
+        {"pending_id": "pid-ttl", "amount_paise": 25000, "face_failures": 0},
         ttl_seconds=1,
     )
-    assert store.get_pending_transfer("alice")["amount"] == 250.0
+    assert store.get_pending_transfer("alice")["amount_paise"] == 25000
     if backend == "fakeredis":
         keys = store.client.keys("*")
         assert keys and all(k.startswith("nidhivani:") for k in keys)
@@ -94,7 +94,7 @@ def test_atomic_claim_concurrent_and_id_mismatch(backend):
     store, server = _make_store(backend)
     store.set_pending_transfer(
         "alice",
-        {"pending_id": "pid-race", "amount": 500.0, "face_failures": 0},
+        {"pending_id": "pid-race", "amount_paise": 50000, "face_failures": 0},
         ttl_seconds=60,
     )
 
@@ -127,7 +127,7 @@ def test_atomic_claim_concurrent_and_id_mismatch(backend):
     losers = [r for r in claimed_results if r is None]
     assert len(winners) == 1
     assert len(losers) == 1
-    assert winners[0]["amount"] == 500.0
+    assert winners[0]["amount_paise"] == 50000
     assert not store.has_pending_transfer("alice")
 
 
@@ -136,7 +136,7 @@ def test_face_failures_increment_and_voice_attempt_window(backend):
     store, _ = _make_store(backend)
     store.set_pending_transfer(
         "alice",
-        {"pending_id": "pid-ff", "amount": 500.0, "face_failures": 0},
+        {"pending_id": "pid-ff", "amount_paise": 50000, "face_failures": 0},
         ttl_seconds=60,
     )
     assert store.increment_pending_face_failures("alice", "wrong") is None
@@ -232,8 +232,8 @@ def test_api_restart_preserves_pending_transfer_and_approves(client, monkeypatch
         with Session(engine) as session:
             alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
             bob = session.exec(select(UserTable).where(UserTable.username == "bob")).first()
-            assert alice.savings_balance == pytest.approx(5020.50)
-            assert bob.savings_balance == pytest.approx(3600.00)
+            assert alice.savings_balance_paise == 502050
+            assert bob.savings_balance_paise == 360000
 
         history = store_after_restart.get_chat_history("alice")
         assert len(history) >= 2

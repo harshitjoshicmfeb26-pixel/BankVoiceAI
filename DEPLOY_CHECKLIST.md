@@ -172,6 +172,30 @@ Runbook for the single future AWS EC2 deployment after all planned phases are me
   - Attempt `UPDATE audit_event SET event_type='x' WHERE id=(SELECT max(id) FROM audit_event)` in PostgreSQL and confirm the trigger raises an exception.
   - Voice payment fail-safe checks: silence after opening cue cancels via `POST /api/transfers/cancel` after 15 seconds; saying `"yes"`/`"haan"`/`"ho"` approves (with neutral default speech cues `"Please check the screen."` / `"Payment done."`); saying `"no"`/`"cancel"` cancels immediately; Quick Transfer still completes with its 3-second countdown.
 
+### Phase 7A (`v11-before-7a..phase-7-quality`) — Integer Paise Money Storage & Exact Arithmetic
+- **New / updated environment variable NAMES and code defaults:**
+  - `FACE_ONLY_MAX_PER_TX` — default `5000` rupees (`500000` paise; now parsed at startup via `money.to_paise`; invalid or `>2` decimal values raise `ValueError` at startup instead of falling back)
+  - `FACE_ONLY_ROLLING_CAP` — default `10000` rupees (`1000000` paise; parsed at startup via `money.to_paise`; invalid or `>2` decimal values raise `ValueError` at startup)
+  - Note: in-memory/Redis pending transfers now store `amount_paise` (`int`); any legacy pre-7A pending transfer dict missing `amount_paise` is invalidated cleanly.
+- **Automatic `init_db()` vs manual schema migration:**
+  - `init_db()` creates fresh schemas using `BIGINT *_paise` columns (`user.savings_balance_paise`, `user.checking_balance_paise`, `transaction.amount_paise`, `fixed_deposit.principal_amount_paise`) with non-negative / positive `CHECK` constraints (`ck_user_savings_non_negative`, `ck_user_checking_non_negative`, `ck_transaction_amount_positive`, `ck_fd_principal_non_negative`).
+  - Existing production databases **MUST** run the one-off atomic migration script below BEFORE starting Phase 7A application code; it converts float rupee columns to `BIGINT *_paise`, verifies row counts and exact sums (`ROUND(col::numeric * 100)`), adds `NOT NULL` + `CHECK` constraints, and drops the old float columns inside a single transaction (`audit_event` is untouched).
+- **`deploy/` changes & service reloads:**
+  - None (unused `routes.py` removed).
+- **Dependencies / new models:**
+  - None.
+- **One-off scripts / data migrations (in order):**
+  1. Take a pre-7A backup first (`./deploy/backup/backup_db.sh` and `./deploy/backup/restore_check.sh <DUMP>`).
+  2. Stop `app` so no writes occur during column migration (`docker compose --env-file .env.aws stop app`).
+  3. Run the idempotent migration script inside an ephemeral `app` container (or rebuilt image before bringing `app` up) and check the printed before/after row counts and totals:
+     `docker compose --env-file .env.aws run --rm --no-deps app python scripts/migrate_7a_paise.py`
+  4. Start `app` (`docker compose --env-file .env.aws up -d --build`) and verify logs show clean startup.
+- **Phase-specific smoke tests:**
+  - Transfer a decimal rupee amount (`Rs 10.50`) and verify exact balance deduction/credit (`₹10.50`) in dashboard and transaction history.
+  - Submit an invalid amount (`100.005`, `0`, `-1`, `"inf"`, `"NaN"`) to `POST /api/payments/transfer` or `/api/payments/approval-requirements` and confirm HTTP `400`.
+  - Confirm face-only approval succeeds up to `Rs 5,000.00` and requires `face+mpin` at `Rs 5,000.01`.
+  - Note for Rollback: unlike Phases 1–6 (additive columns only), Phase 7A renames/drops the legacy float money columns, so rolling back to pre-7A code requires restoring the pre-7A database backup with `pg_restore`.
+
 ---
 
 ## 3. Phase 4 Data Steps (Run in Exact Order)

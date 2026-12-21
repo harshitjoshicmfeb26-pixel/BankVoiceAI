@@ -1,5 +1,8 @@
-from typing import Optional
+from decimal import Decimal
+from typing import Optional, Union
 from pydantic import BaseModel, Field
+
+MoneyInput = Union[Decimal, int, float, str]
 
 class LoginRequest(BaseModel):
     username: str
@@ -11,8 +14,8 @@ class RegisterRequest(BaseModel):
     name: str
     voice_passphrase: str
     mpin: str
-    initial_savings: float = 1000.0
-    initial_checking: float = 500.0
+    initial_savings: MoneyInput = 1000
+    initial_checking: MoneyInput = 500
     voice_audio_base64: Optional[str] = None
     voice_audio_mime: Optional[str] = None
     security_question: Optional[str] = None
@@ -44,7 +47,7 @@ class ResetPasswordRequest(BaseModel):
 class DirectPaymentRequest(BaseModel):
     username: str
     recipient_username: str
-    amount: float
+    amount: MoneyInput
     source_account: str
     mpin: Optional[str] = None
     frames: Optional[list[str]] = Field(default=None, min_length=1, max_length=5)

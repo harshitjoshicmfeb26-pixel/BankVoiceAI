@@ -267,7 +267,7 @@ def test_audit_records_all_transfer_reset_auth_and_lockout_events(client, monkey
     monkeypatch.setattr(chat_router, "client", None)
     with Session(engine) as session:
         alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
-        alice.savings_balance = 20000.0
+        alice.savings_balance_paise = 2000000
         alice.face_embedding = [0.1] * 128
         alice.face_model_version = payment_auth.face_verification.SFACE_MODEL_VERSION if hasattr(payment_auth, "face_verification") else alice.face_model_version
         session.add(alice)

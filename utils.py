@@ -7,11 +7,13 @@ import os
 import logging
 import time
 import unicodedata
+from decimal import Decimal, InvalidOperation
 from typing import Optional
 from fastapi import HTTPException, Header, Depends
 from sqlalchemy import text
 from sqlmodel import Session, select
 from models import UserTable, TransactionTable, FixedDepositTable
+from money import paise_to_rupees_decimal, to_paise
 from database import get_db_session
 from state_store import get_state_store
 
@@ -205,19 +207,19 @@ def _tokenize_for_amount_grounding(text: str) -> list[str]:
     return tokens
 
 
-def extract_message_amounts_and_corrections(text: str) -> tuple[list[float], bool]:
+def extract_message_amounts_and_corrections(text: str) -> tuple[list[Decimal], bool]:
     """
     Extract all numeric amounts (digits, commas, currency forms, English/Hindi/Marathi
-    number words with multipliers) from a user message, and detect whether a correction
-    or negation word appears near any number.
+    number words with multipliers) from a user message as exact Decimal rupee values,
+    and detect whether a correction or negation word appears near any number.
     """
     tokens = _tokenize_for_amount_grounding(text)
-    amounts: list[float] = []
+    amounts: list[Decimal] = []
     number_token_indices: list[int] = []
 
     phrase_active = False
-    phrase_total = 0.0
-    phrase_current = 0.0
+    phrase_total = Decimal(0)
+    phrase_current = Decimal(0)
     phrase_is_raw_digit = False
     phrase_start_idx = -1
     phrase_end_idx = -1
@@ -225,11 +227,17 @@ def extract_message_amounts_and_corrections(text: str) -> tuple[list[float], boo
     def flush_phrase() -> None:
         nonlocal phrase_active, phrase_total, phrase_current, phrase_is_raw_digit, phrase_start_idx, phrase_end_idx
         if phrase_active:
-            amounts.append(round(phrase_total + phrase_current, 4))
+            raw_dec = phrase_total + phrase_current
+            norm_dec = (
+                Decimal(int(raw_dec))
+                if raw_dec == raw_dec.to_integral_value()
+                else Decimal(format(raw_dec.normalize(), "f"))
+            )
+            amounts.append(norm_dec)
             number_token_indices.extend(range(phrase_start_idx, phrase_end_idx + 1))
         phrase_active = False
-        phrase_total = 0.0
-        phrase_current = 0.0
+        phrase_total = Decimal(0)
+        phrase_current = Decimal(0)
         phrase_is_raw_digit = False
         phrase_start_idx = -1
         phrase_end_idx = -1
@@ -240,7 +248,11 @@ def extract_message_amounts_and_corrections(text: str) -> tuple[list[float], boo
 
         # Raw numeric token (e.g. "200", "1500", "200.50")
         if re.fullmatch(r"\d+(?:\.\d+)?", tok):
-            val = float(tok)
+            try:
+                val = Decimal(tok)
+            except InvalidOperation:
+                flush_phrase()
+                continue
             if phrase_active:
                 flush_phrase()
             phrase_active = True
@@ -268,7 +280,7 @@ def extract_message_amounts_and_corrections(text: str) -> tuple[list[float], boo
             if not phrase_active:
                 phrase_active = True
                 phrase_start_idx = idx
-            phrase_current += word_val
+            phrase_current += Decimal(word_val)
             phrase_is_raw_digit = False
             phrase_end_idx = idx
             continue
@@ -280,23 +292,23 @@ def extract_message_amounts_and_corrections(text: str) -> tuple[list[float], boo
             if not phrase_active:
                 phrase_active = True
                 phrase_start_idx = idx
-            phrase_current += ten_val
+            phrase_current += Decimal(ten_val)
             phrase_is_raw_digit = False
             phrase_end_idx = idx
             continue
 
         if tok in _AMOUNT_SCALES:
-            scale = _AMOUNT_SCALES[tok]
+            scale = Decimal(_AMOUNT_SCALES[tok])
             if not phrase_active:
                 phrase_active = True
-                phrase_current = 1.0
+                phrase_current = Decimal(1)
                 phrase_start_idx = idx
-            if scale == 100:
-                phrase_current = (phrase_current if phrase_current != 0 else 1.0) * 100.0
+            if scale == Decimal(100):
+                phrase_current = (phrase_current if phrase_current != 0 else Decimal(1)) * Decimal(100)
             else:
-                base = phrase_current if phrase_current != 0 else 1.0
+                base = phrase_current if phrase_current != 0 else Decimal(1)
                 phrase_total += base * scale
-                phrase_current = 0.0
+                phrase_current = Decimal(0)
             phrase_is_raw_digit = False
             phrase_end_idx = idx
             continue
@@ -321,25 +333,33 @@ def extract_message_amounts_and_corrections(text: str) -> tuple[list[float], boo
     return amounts, correction_near
 
 
-def ground_transfer_amount(raw_message: str, tool_amount: float) -> tuple[bool, list[float], str]:
+def ground_transfer_amount(raw_message: str, tool_amount_paise: int) -> tuple[bool, list[Decimal], str]:
     """
-    Verify that tool_amount corresponds to a single unambiguous number present in raw_message
-    and that no correction/negation word sits near a number.
+    Verify that tool_amount_paise corresponds to a single unambiguous number present
+    in raw_message (exact integer paise comparison) and that no correction/negation word
+    sits near a number.
     """
+    if not isinstance(tool_amount_paise, int) or isinstance(tool_amount_paise, bool):
+        raise TypeError(f"tool_amount_paise must be int, got {type(tool_amount_paise).__name__}")
+
     found_amounts, correction_near = extract_message_amounts_and_corrections(raw_message)
     if correction_near:
         return False, found_amounts, "correction_near_number"
 
-    unique_amounts: list[float] = []
+    unique_paise: list[int] = []
     for amt in found_amounts:
-        if not any(math.isclose(amt, existing, abs_tol=1e-6) for existing in unique_amounts):
-            unique_amounts.append(amt)
+        try:
+            amt_paise = to_paise(amt)
+        except ValueError:
+            return False, found_amounts, "invalid_amount"
+        if amt_paise not in unique_paise:
+            unique_paise.append(amt_paise)
 
-    if len(unique_amounts) != 1:
-        reason = "no_amount" if not unique_amounts else "multiple_amounts"
+    if len(unique_paise) != 1:
+        reason = "no_amount" if not unique_paise else "multiple_amounts"
         return False, found_amounts, reason
 
-    if not math.isclose(unique_amounts[0], float(tool_amount), abs_tol=1e-6):
+    if unique_paise[0] != tool_amount_paise:
         return False, found_amounts, "amount_mismatch"
 
     return True, found_amounts, "ok"
@@ -354,17 +374,24 @@ def get_user_current_state(username: str, session: Session):
     
     return {
         "balances": {
-            "savings": user.savings_balance,
-            "checking": user.checking_balance
+            "savings": paise_to_rupees_decimal(int(user.savings_balance_paise)),
+            "checking": paise_to_rupees_decimal(int(user.checking_balance_paise)),
         },
         "transactions": [
-            {"id": tx.id, "date": tx.date, "type": tx.type, "amount": tx.amount, "description": tx.description, "category": tx.category}
+            {
+                "id": tx.id,
+                "date": tx.date,
+                "type": tx.type,
+                "amount": paise_to_rupees_decimal(int(tx.amount_paise)),
+                "description": tx.description,
+                "category": tx.category,
+            }
             for tx in txs
         ],
         "fixed_deposits": [
             {
                 "id": fd.id,
-                "principal_amount": fd.principal_amount,
+                "principal_amount": paise_to_rupees_decimal(int(fd.principal_amount_paise)),
                 "interest_rate": fd.interest_rate,
                 "tenure": fd.tenure,
                 "booking_date": fd.booking_date,

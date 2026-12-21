@@ -212,6 +212,13 @@ async def register_endpoint(request: RegisterRequest, session: Session = Depends
     if user_exists:
         raise HTTPException(status_code=400, detail="Username already exists.")
 
+    from money import to_paise
+    try:
+        initial_savings_paise = to_paise(request.initial_savings, allow_zero=True)
+        initial_checking_paise = to_paise(request.initial_checking, allow_zero=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid initial balance: {exc}")
+
     face_embedding = None
     face_model_version = None
     if request.face_image_base64:
@@ -225,8 +232,8 @@ async def register_endpoint(request: RegisterRequest, session: Session = Depends
             name=request.name,
             voice_passphrase=request.voice_passphrase,
             mpin=hash_credential(request.mpin),
-            savings_balance=request.initial_savings,
-            checking_balance=request.initial_checking,
+            savings_balance_paise=initial_savings_paise,
+            checking_balance_paise=initial_checking_paise,
             security_question=request.security_question.strip(),
             security_answer=hash_credential(request.security_answer.strip()),
             face_image=None,
@@ -236,25 +243,33 @@ async def register_endpoint(request: RegisterRequest, session: Session = Depends
 
         
         now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
-        tx_savings = TransactionTable(
-            username=username,
-            date=now_str,
-            type="Credit",
-            amount=request.initial_savings,
-            description="Initial Savings Deposit",
-            category="Income"
-        )
-        tx_checking = TransactionTable(
-            username=username,
-            date=now_str,
-            type="Credit",
-            amount=request.initial_checking,
-            description="Initial Checking Deposit",
-            category="Income"
-        )
+        opening_txs = []
+        if initial_savings_paise > 0:
+            opening_txs.append(
+                TransactionTable(
+                    username=username,
+                    date=now_str,
+                    type="Credit",
+                    amount_paise=initial_savings_paise,
+                    description="Initial Savings Deposit",
+                    category="Income",
+                )
+            )
+        if initial_checking_paise > 0:
+            opening_txs.append(
+                TransactionTable(
+                    username=username,
+                    date=now_str,
+                    type="Credit",
+                    amount_paise=initial_checking_paise,
+                    description="Initial Checking Deposit",
+                    category="Income",
+                )
+            )
         session.add(new_user)
         session.flush()
-        session.add_all([tx_savings, tx_checking])
+        if opening_txs:
+            session.add_all(opening_txs)
         session.commit()
         
         # Save voice print if provided

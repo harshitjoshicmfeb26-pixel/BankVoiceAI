@@ -8,9 +8,9 @@ def get_translated_message(key: str, lang: str, **kwargs) -> str:
             "mr-in": "हस्तांतरण यशस्वीरित्या रद्द केले गेले."
         },
         "transfer_success": {
-            "en-in": "MPIN verified successfully. Sent ₹{amount:.2f} to {recipient_name} from your {source} account. Your new {source} balance is ₹{new_balance:.2f}.",
-            "hi-in": "एमपीआईएन सफलतापूर्वक सत्यापित किया गया। आपके {source} खाते से {recipient_name} को ₹{amount:.2f} भेज दिए गए हैं। आपका नया {source} बैलेंस ₹{new_balance:.2f} है।",
-            "mr-in": "एमपीायन यशस्वीरित्या सत्यापित केले गेले. आपल्या {source} खात्यातून {recipient_name} ला ₹{amount:.2f} पाठवले गेले आहेत. आपले नवीन {source} शिल्लक ₹{new_balance:.2f} आहे."
+            "en-in": "MPIN verified successfully. Sent ₹{amount} to {recipient_name} from your {source} account. Your new {source} balance is ₹{new_balance}.",
+            "hi-in": "एमपीआईएन सफलतापूर्वक सत्यापित किया गया। आपके {source} खाते से {recipient_name} को ₹{amount} भेज दिए गए हैं। आपका नया {source} बैलेंस ₹{new_balance} है।",
+            "mr-in": "एमपीायन यशस्वीरित्या सत्यापित केले गेले. आपल्या {source} खात्यातून {recipient_name} ला ₹{amount} पाठवले गेले आहेत. आपले नवीन {source} शिल्लक ₹{new_balance} आहे."
         },
         "transfer_failed": {
             "en-in": "Failed to execute transfer: {error}",
@@ -33,9 +33,9 @@ def get_translated_message(key: str, lang: str, **kwargs) -> str:
             "mr-in": "चुकीचा एमपीआयएन. आपल्याकडे {remaining_attempts} {attempt_word} शिल्लक आहेत. कृपया पुन्हा प्रयत्न करा, किंवा रद्द करण्यासाठी 'cancel' म्हणा."
         },
         "pending_transfer_prompt": {
-            "en-in": "You have a pending transfer of ₹{amount:.2f} to {recipient_name}. Please enter or state your 4-digit MPIN to confirm, or say 'cancel' to abort.",
-            "hi-in": "आपका {recipient_name} को ₹{amount:.2f} का स्थानांतरण लंबित है। पुष्टि करने के लिए कृपया अपना 4-अंकीय एमपीआईएन दर्ज करें या बोलें, या रद्द करने के लिए 'cancel' कहें।",
-            "mr-in": "आपले {recipient_name} ला ₹{amount:.2f} चे हस्तांतरण प्रलंबित आहे. पुष्टी करण्यासाठी कृपया आपला 4-अंकी एमपीआयएन टाका किंवा बोला, किंवा रद्द करण्यासाठी 'cancel' म्हणा."
+            "en-in": "You have a pending transfer of ₹{amount} to {recipient_name}. Please enter or state your 4-digit MPIN to confirm, or say 'cancel' to abort.",
+            "hi-in": "आपका {recipient_name} को ₹{amount} का स्थानांतरण लंबित है। पुष्टि करने के लिए कृपया अपना 4-अंकीय एमपीआईएन दर्ज करें या बोलें, या रद्द करने के लिए 'cancel' कहें।",
+            "mr-in": "आपले {recipient_name} ला ₹{amount} चे हस्तांतरण प्रलंबित आहे. पुष्टी करण्यासाठी कृपया आपला 4-अंकी एमपीआयएन टाका किंवा बोला, किंवा रद्द करण्यासाठी 'cancel' म्हणा."
         },
         "never_share_pin": {
             "en-in": "For your security, never share your PIN or password in chat. I have not stored or processed that message.",
@@ -94,9 +94,9 @@ def get_simulation_message(key: str, lang: str, **kwargs) -> str:
             "mr-in": "[सिम्युलेशन मोड] पैसे पाठवण्यासाठी डेटाबेसमध्ये इतर कोणताही वापरकर्ता आढळला नाही."
         },
         "transfer_pending": {
-            "en-in": "[Simulation Mode] You requested a transfer of ₹{amount:.2f} to {recipient_name} from your {source} account. To confirm and execute this transfer, please state or enter your 4-digit MPIN.",
-            "hi-in": "[सिमुलेशन मोड] आपने अपने {source} खाते से {recipient_name} को ₹{amount:.2f} ट्रांसफर करने का अनुरोध किया है। इस ट्रांसफर की पुष्टि करने और निष्पादित करने के लिए, कृपया अपना 4-अंकीय एमपीआईएन बोलें या दर्ज करें।",
-            "mr-in": "[सिम्युलेशन मोड] आपण आपल्या {source} खात्यातून {recipient_name} ला ₹{amount:.2f} हस्तांतरित करण्याची विनंती केली आहे. या हस्तांतरणाची पुष्टी करण्यासाठी आणि अंमलात आणण्यासाठी, कृपया आपला 4-अंकी एमपीआयएन बोला किंवा टाका."
+            "en-in": "[Simulation Mode] You requested a transfer of ₹{amount} to {recipient_name} from your {source} account. To confirm and execute this transfer, please state or enter your 4-digit MPIN.",
+            "hi-in": "[सिमुलेशन मोड] आपने अपने {source} खाते से {recipient_name} को ₹{amount} ट्रांसफर करने का अनुरोध किया है। इस ट्रांसफर की पुष्टि करने और निष्पादित करने के लिए, कृपया अपना 4-अंकीय एमपीआईएन बोलें या दर्ज करें।",
+            "mr-in": "[सिम्युलेशन मोड] आपण आपल्या {source} खात्यातून {recipient_name} ला ₹{amount} हस्तांतरित करण्याची विनंती केली आहे. या हस्तांतरणाची पुष्टी करण्यासाठी आणि अंमलात आणण्यासाठी, कृपया आपला 4-अंकी एमपीआयएन बोला किंवा टाका."
         },
         "no_txs": {
             "en-in": "[Simulation Mode] No transactions found in your history.",
@@ -124,9 +124,9 @@ def get_simulation_message(key: str, lang: str, **kwargs) -> str:
             "mr-in": "स्वागत आहे {name}! [सिम्युलेशन मोड] संभाषणात्मक आवाज नियंत्रणे सक्षम करण्यासाठी GEMINI_API_KEY कॉन्गर करा."
         },
         "balance_details": {
-            "en-in": "[Simulation Mode] Your account balances are:\n- Savings Account: ₹{savings_balance:.2f}\n- Checking Account: ₹{checking_balance:.2f}",
-            "hi-in": "[सिमुलेशन मोड] आपके खाते की शेष राशि है:\n- बचत खाता: ₹{savings_balance:.2f}\n- चालू खाता: ₹{checking_balance:.2f}",
-            "mr-in": "[सिम्युलेशन मोड] तुमच्या खात्यातील शिल्लक खालीलप्रमाणे आहे:\n- बचत खाते: ₹{savings_balance:.2f}\n- चालू खाते: ₹{checking_balance:.2f}"
+            "en-in": "[Simulation Mode] Your account balances are:\n- Savings Account: ₹{savings_balance}\n- Checking Account: ₹{checking_balance}",
+            "hi-in": "[सिमुलेशन मोड] आपके खाते की शेष राशि है:\n- बचत खाता: ₹{savings_balance}\n- चालू खाता: ₹{checking_balance}",
+            "mr-in": "[सिम्युलेशन मोड] तुमच्या खात्यातील शिल्लक खालीलप्रमाणे आहे:\n- बचत खाते: ₹{savings_balance}\n- चालू खाते: ₹{checking_balance}"
         }
     }
     

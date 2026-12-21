@@ -51,7 +51,7 @@ def test_simulation_amount_grounding_and_clarification_audit(client, monkeypatch
     assert len(clar_rows) >= 1
     details = clar_rows[-1][3]
     assert details["message"] == "send 201 nahin tha 2007"
-    assert details["numbers"] == [201.0, 2007.0]
+    assert details["numbers"] == ["201", "2007"]
 
     # 1b. Pure English correction phrase -> English clarification
     resp_en = client.post(
@@ -74,7 +74,7 @@ def test_simulation_amount_grounding_and_clarification_audit(client, monkeypatch
     assert resp_200.json()["pending_transfer"] is True
     pending = get_state_store().get_pending_transfer("bob")
     assert pending is not None
-    assert pending["amount"] == pytest.approx(200.0)
+    assert pending["amount_paise"] == 20000
     assert pending["recipient_username"] == "alice"
 
     get_state_store().delete_pending_transfer("bob")
@@ -89,7 +89,7 @@ def test_simulation_amount_grounding_and_clarification_audit(client, monkeypatch
     assert resp_words.json()["pending_transfer"] is True
     pending = get_state_store().get_pending_transfer("bob")
     assert pending is not None
-    assert pending["amount"] == pytest.approx(200.0)
+    assert pending["amount_paise"] == 20000
     assert pending["recipient_username"] == "alice"
 
     get_state_store().delete_pending_transfer("bob")
@@ -104,7 +104,7 @@ def test_simulation_amount_grounding_and_clarification_audit(client, monkeypatch
     assert resp_comma.json()["pending_transfer"] is True
     pending = get_state_store().get_pending_transfer("bob")
     assert pending is not None
-    assert pending["amount"] == pytest.approx(1500.0)
+    assert pending["amount_paise"] == 150000
     assert pending["recipient_username"] == "alice"
 
 
@@ -152,7 +152,7 @@ def test_agent_tool_call_with_ungrounded_amount_refused_and_logged(client, monke
     clar_rows = _fetch_audit_events("alice", "transfer_clarification_requested")
     assert len(clar_rows) >= 1
     assert clar_rows[-1][3]["message"] == "send 200 to bob"
-    assert clar_rows[-1][3]["numbers"] == [200.0]
+    assert clar_rows[-1][3]["numbers"] == ["200"]
 
     # Verify model + latency logging
     llm_logs = [rec.getMessage() for rec in caplog.records if rec.name == "bankvoiceai.llm"]
@@ -223,7 +223,7 @@ def test_new_transfer_request_or_clarification_supersedes_old_pending_transfer(c
     assert r2.json()["pending_transfer"] is True
     pid_2 = r2.json()["pending_id"]
     assert pid_2 and pid_2 != pid_1
-    assert get_state_store().get_pending_transfer("alice")["amount"] == pytest.approx(200.0)
+    assert get_state_store().get_pending_transfer("alice")["amount_paise"] == 20000
 
     cancel_rows = _fetch_audit_events("alice", "transfer_cancelled")
     assert any(row[3].get("reason") == "superseded" and row[3].get("pending_id") == pid_1 for row in cancel_rows)

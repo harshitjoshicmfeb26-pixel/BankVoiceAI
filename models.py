@@ -1,7 +1,7 @@
 from typing import Optional, List
 
 from sqlmodel import SQLModel, Field
-from sqlalchemy import Column
+from sqlalchemy import BigInteger, CheckConstraint, Column
 from pgvector.sqlalchemy import Vector
 
 # Database Models
@@ -12,8 +12,24 @@ class UserTable(SQLModel, table=True):
     name: str
     voice_passphrase: str
     mpin: str = Field(default="0000")
-    savings_balance: float = 0.0
-    checking_balance: float = 0.0
+    savings_balance_paise: int = Field(
+        default=0,
+        sa_column=Column(
+            BigInteger,
+            CheckConstraint("savings_balance_paise >= 0", name="ck_user_savings_non_negative"),
+            nullable=False,
+            server_default="0",
+        ),
+    )
+    checking_balance_paise: int = Field(
+        default=0,
+        sa_column=Column(
+            BigInteger,
+            CheckConstraint("checking_balance_paise >= 0", name="ck_user_checking_non_negative"),
+            nullable=False,
+            server_default="0",
+        ),
+    )
     security_question: Optional[str] = Field(default=None)
     security_answer: Optional[str] = Field(default=None)
     face_image: Optional[str] = Field(default=None)
@@ -33,7 +49,13 @@ class TransactionTable(SQLModel, table=True):
     username: str = Field(foreign_key="user.username", index=True)
     date: str
     type: str  # 'Debit' or 'Credit'
-    amount: float
+    amount_paise: int = Field(
+        sa_column=Column(
+            BigInteger,
+            CheckConstraint("amount_paise > 0", name="ck_transaction_amount_positive"),
+            nullable=False,
+        )
+    )
     description: str
     category: str
     channel: str = Field(default="Web")
@@ -43,7 +65,13 @@ class FixedDepositTable(SQLModel, table=True):
     __tablename__ = "fixed_deposit"
     id: str = Field(primary_key=True)
     username: str = Field(foreign_key="user.username", index=True)
-    principal_amount: float
+    principal_amount_paise: int = Field(
+        sa_column=Column(
+            BigInteger,
+            CheckConstraint("principal_amount_paise >= 0", name="ck_fd_principal_non_negative"),
+            nullable=False,
+        )
+    )
     interest_rate: str
     tenure: str
     booking_date: str

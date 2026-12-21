@@ -2,6 +2,7 @@ import os
 from dotenv import load_dotenv
 from sqlmodel import SQLModel, create_engine, Session, select
 from models import UserTable, TransactionTable, FixedDepositTable
+from money import to_paise
 
 # Load environment variables
 load_dotenv()
@@ -41,8 +42,8 @@ def migrate():
                 name=user.name,
                 voice_passphrase=user.voice_passphrase,
                 mpin=user.mpin,
-                savings_balance=user.savings_balance,
-                checking_balance=user.checking_balance,
+                savings_balance_paise=to_paise(getattr(user, "savings_balance", getattr(user, "savings_balance_paise", 0)), allow_zero=True),
+                checking_balance_paise=to_paise(getattr(user, "checking_balance", getattr(user, "checking_balance_paise", 0)), allow_zero=True),
                 security_question=user.security_question,
                 security_answer=user.security_answer
             )
@@ -57,7 +58,7 @@ def migrate():
                 username=tx.username,
                 date=tx.date,
                 type=tx.type,
-                amount=tx.amount,
+                amount_paise=to_paise(getattr(tx, "amount", getattr(tx, "amount_paise", 0))),
                 description=tx.description,
                 category=tx.category,
                 channel=tx.channel
@@ -71,7 +72,7 @@ def migrate():
             new_fd = FixedDepositTable(
                 id=fd.id,
                 username=fd.username,
-                principal_amount=fd.principal_amount,
+                principal_amount_paise=to_paise(getattr(fd, "principal_amount", getattr(fd, "principal_amount_paise", 0))),
                 interest_rate=fd.interest_rate,
                 tenure=fd.tenure,
                 booking_date=fd.booking_date,

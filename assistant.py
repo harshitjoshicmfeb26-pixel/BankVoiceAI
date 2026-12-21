@@ -14,7 +14,9 @@ from sqlmodel import Session, select
 import payment_auth
 from database import engine
 from models import UserTable, TransactionTable, FixedDepositTable
+from money import paise_to_rupees_decimal, paise_to_rupees_str, to_paise
 from state_store import get_state_store
+from transfers import MAX_VOICE_DAILY_LIMIT_PAISE, MAX_VOICE_PER_TX_PAISE
 from translations import get_translated_message
 from utils import ground_transfer_amount, is_mpin_locked, log_token_usage
 
@@ -63,7 +65,8 @@ def get_fixed_deposit_details() -> str:
         
         fd = fds[0]
         return (
-            f"You have an active Fixed Deposit (ID: {fd.id}) of amount ₹{fd.principal_amount:.2f} "
+            f"You have an active Fixed Deposit (ID: {fd.id}) of amount "
+            f"{paise_to_rupees_str(int(fd.principal_amount_paise), grouping=False)} "
             f"at an interest rate of {fd.interest_rate}. The tenure is {fd.tenure}. "
             f"It was booked on {fd.booking_date} and matures on {fd.maturity_date}."
         )
@@ -130,7 +133,7 @@ def get_transaction_history(
                 "id": tx.id,
                 "date": tx.date,
                 "type": tx.type,
-                "amount": tx.amount,
+                "amount": paise_to_rupees_decimal(int(tx.amount_paise)),
                 "description": tx.description,
                 "category": tx.category
             }
@@ -153,34 +156,38 @@ def get_transaction_history(
         table += "| :--- | :--- | :--- | :--- | :--- |\n"
         for tx in txs:
             sign = "+" if tx.type.lower() == "credit" else "-"
-            table += f"| {tx.date} | {tx.description} | {tx.category} | {tx.type} | {sign}₹{tx.amount:.2f} |\n"
+            table += f"| {tx.date} | {tx.description} | {tx.category} | {tx.type} | {sign}{paise_to_rupees_str(int(tx.amount_paise), grouping=False)} |\n"
         return table
 
-MAX_VOICE_TX_CAP = 10000.0
-MAX_VOICE_DAILY_CAP = 25000.0
+MAX_VOICE_TX_CAP_PAISE = MAX_VOICE_PER_TX_PAISE
+MAX_VOICE_DAILY_CAP_PAISE = MAX_VOICE_DAILY_LIMIT_PAISE
 
 def send_money(recipient: str, amount: float, source_account: str = "savings") -> str:
     """
     Sends or transfers money to another bank customer from a specified source account.
-    Enforces voice security caps: maximum ₹10,000 per transaction and ₹25,000 daily cumulative limit.
+    Enforces voice security caps from transfers.py.
     
     Args:
         recipient: The name or username of the person receiving the money.
-        amount: The amount of money to transfer. Must be positive.
+        amount: The amount of money to transfer (in rupees). Must be positive.
         source_account: The account to transfer from. Must be either 'savings' or 'checking'. Defaults to 'savings'.
     """
     sender = current_user_var.get()
     if not sender:
         return "Error: Sender is not authenticated."
-        
-    if amount <= 0:
-        return "Error: Transfer amount must be greater than zero."
-        
+
+    try:
+        amount_paise = to_paise(amount)
+    except ValueError as exc:
+        return f"Error: {exc}"
+
     # Security Rule: Enforce per-transaction voice transfer cap
-    if amount > MAX_VOICE_TX_CAP:
+    if amount_paise > MAX_VOICE_TX_CAP_PAISE:
         return (
-            f"Error: Voice-initiated fund transfers are strictly capped at ₹{MAX_VOICE_TX_CAP:,.2f} per transaction for fraud protection. "
-            f"For transfers exceeding ₹10,000, please use our secure Internet Banking portal or visit your nearest branch."
+            f"Error: Voice-initiated fund transfers are strictly capped at "
+            f"{paise_to_rupees_str(MAX_VOICE_TX_CAP_PAISE)} per transaction for fraud protection. "
+            f"For transfers exceeding {paise_to_rupees_str(MAX_VOICE_TX_CAP_PAISE, strip_whole_decimals=True)}, "
+            f"please use our secure Internet Banking portal or visit your nearest branch."
         )
 
     source = source_account.lower().strip()
@@ -189,12 +196,12 @@ def send_money(recipient: str, amount: float, source_account: str = "savings") -
 
     raw_user_message = current_user_message_var.get()
     if raw_user_message is not None:
-        grounded, found_amounts, ground_reason = ground_transfer_amount(raw_user_message, amount)
+        grounded, found_amounts, ground_reason = ground_transfer_amount(raw_user_message, amount_paise)
         if not grounded:
             clar_box = pending_clarification_var.get()
             clar_payload = {
-                "numbers": found_amounts,
-                "proposed_amount": float(amount),
+                "numbers": [str(a) for a in found_amounts],
+                "proposed_amount_paise": amount_paise,
                 "reason": ground_reason,
             }
             if isinstance(clar_box, dict):
@@ -229,22 +236,25 @@ def send_money(recipient: str, amount: float, source_account: str = "savings") -
                     TransactionTable.date.like(f"{today_prefix}%")
                 )
             ).all()
-            voice_spent = sum(
-                t.amount for t in recent_voice_txs
+            voice_spent_paise = sum(
+                int(t.amount_paise) for t in recent_voice_txs
                 if (t.channel and t.channel.lower() == "voice") or ("(via voice)" in (t.description or "").lower())
             )
-            if voice_spent + amount > MAX_VOICE_DAILY_CAP:
-                remaining_quota = max(0.0, MAX_VOICE_DAILY_CAP - voice_spent)
+            if voice_spent_paise + amount_paise > MAX_VOICE_DAILY_CAP_PAISE:
+                remaining_paise = max(0, MAX_VOICE_DAILY_CAP_PAISE - voice_spent_paise)
                 return (
-                    f"Error: Daily voice transfer limit of ₹{MAX_VOICE_DAILY_CAP:,.2f} would be exceeded. "
-                    f"You have already transferred ₹{voice_spent:,.2f} via voice today. "
-                    f"Your remaining daily voice transfer allowance is ₹{remaining_quota:,.2f}."
+                    f"Error: Daily voice transfer limit of {paise_to_rupees_str(MAX_VOICE_DAILY_CAP_PAISE)} would be exceeded. "
+                    f"You have already transferred {paise_to_rupees_str(voice_spent_paise)} via voice today. "
+                    f"Your remaining daily voice transfer allowance is {paise_to_rupees_str(remaining_paise)}."
                 )
 
             # Check Balance
-            current_balance = getattr(db_sender, f"{source}_balance")
-            if current_balance < amount:
-                return f"Error: Insufficient funds in your {source} account. Your current balance is ₹{current_balance:.2f}."
+            current_balance_paise = int(getattr(db_sender, f"{source}_balance_paise"))
+            if current_balance_paise < amount_paise:
+                return (
+                    f"Error: Insufficient funds in your {source} account. "
+                    f"Your current balance is {paise_to_rupees_str(current_balance_paise, grouping=False)}."
+                )
 
             # Resolve Recipient (fuzzy match name or username)
             recipient_clean = recipient.lower().strip()
@@ -300,8 +310,8 @@ def send_money(recipient: str, amount: float, source_account: str = "savings") -
             if db_recipient.username == sender:
                 return "Error: You cannot transfer money to yourself."
 
-            # Store the transaction details in pending state
-            approval_info = payment_auth.evaluate_approval(session, sender, amount)
+            # Store the transaction details in pending state (exact integer paise)
+            approval_info = payment_auth.evaluate_approval(session, sender, amount_paise)
             get_state_store().set_pending_transfer(
                 sender,
                 {
@@ -309,12 +319,12 @@ def send_money(recipient: str, amount: float, source_account: str = "savings") -
                     "created_at": time.time(),
                     "required": approval_info["required"],
                     "reason": approval_info["reason"],
-                    "rolling_total": approval_info["rolling_total"],
-                    "face_only_max": approval_info["face_only_max"],
-                    "face_only_cap": approval_info["face_only_cap"],
+                    "rolling_total_paise": approval_info["rolling_total_paise"],
+                    "face_only_max_paise": approval_info["face_only_max_paise"],
+                    "face_only_cap_paise": approval_info["face_only_cap_paise"],
                     "recipient_username": db_recipient.username,
                     "recipient_name": db_recipient.name,
-                    "amount": amount,
+                    "amount_paise": amount_paise,
                     "source_account": source,
                     "attempts": 0,
                     "face_failures": 0,
@@ -323,7 +333,11 @@ def send_money(recipient: str, amount: float, source_account: str = "savings") -
                 ttl_seconds=payment_auth.PENDING_TRANSFER_TTL_SECONDS,
             )
 
-            return f"PENDING_CONFIRMATION: A transfer of ₹{amount:.2f} to {db_recipient.name} from your {source} account is initiated. Please ask the user to state or enter their 4-digit MPIN for confirmation."
+            return (
+                f"PENDING_CONFIRMATION: A transfer of {paise_to_rupees_str(amount_paise, grouping=False)} "
+                f"to {db_recipient.name} from your {source} account is initiated. "
+                f"Please ask the user to state or enter their 4-digit MPIN for confirmation."
+            )
         except Exception as e:
             return f"Error preparing transfer: {str(e)}"
 
@@ -346,8 +360,8 @@ def get_balance() -> str:
             return "Error: User profile not found in database."
         return (
             f"Your account balances are:\n"
-            f"- Savings Account: ₹{db_user.savings_balance:.2f}\n"
-            f"- Checking Account: ₹{db_user.checking_balance:.2f}"
+            f"- Savings Account: {paise_to_rupees_str(int(db_user.savings_balance_paise), grouping=False)}\n"
+            f"- Checking Account: {paise_to_rupees_str(int(db_user.checking_balance_paise), grouping=False)}"
         )
 
 

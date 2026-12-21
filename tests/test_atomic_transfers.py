@@ -52,13 +52,13 @@ def test_concurrent_transfers_prevent_double_spend_20_runs():
             session.execute(text('DELETE FROM transaction WHERE username IN (\'alice\', \'bob\')'))
             alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
             bob = session.exec(select(UserTable).where(UserTable.username == "bob")).first()
-            alice.savings_balance = 1000.0
-            bob.savings_balance = 3200.0
+            alice.savings_balance_paise = 100000
+            bob.savings_balance_paise = 320000
             session.add_all([alice, bob])
             session.commit()
 
         results, errors = _run_concurrent_pair(
-            lambda s: execute_transfer(s, "alice", "bob", 800.0, "savings", "web", auth_method="mpin")
+            lambda s: execute_transfer(s, "alice", "bob", 80000, "savings", "web", auth_method="mpin")
         )
 
         assert len(results) == 1, f"Iteration {iteration}: expected 1 success, got {results} (errors={errors})"
@@ -75,10 +75,10 @@ def test_concurrent_transfers_prevent_double_spend_20_runs():
                     TransactionTable.type.ilike("debit"),
                 )
             ).all()
-            assert alice.savings_balance == pytest.approx(200.0)
-            assert bob.savings_balance == pytest.approx(4000.0)
+            assert alice.savings_balance_paise == 20000
+            assert bob.savings_balance_paise == 400000
             assert len(alice_debits) == 1
-            assert alice_debits[0].amount == pytest.approx(800.0)
+            assert alice_debits[0].amount_paise == 80000
 
 
 def test_concurrent_voice_daily_cap_race():
@@ -86,13 +86,13 @@ def test_concurrent_voice_daily_cap_race():
     with Session(engine) as session:
         alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
         bob = session.exec(select(UserTable).where(UserTable.username == "bob")).first()
-        alice.savings_balance = 30000.0
-        bob.savings_balance = 3200.0
+        alice.savings_balance_paise = 3000000
+        bob.savings_balance_paise = 320000
         tx1 = TransactionTable(
             username="alice",
             date=today_str,
             type="Debit",
-            amount=10000.0,
+            amount_paise=1000000,
             description="Transfer to charlie (via Voice)",
             category="Transfers",
             channel="Voice",
@@ -101,7 +101,7 @@ def test_concurrent_voice_daily_cap_race():
             username="alice",
             date=today_str,
             type="Debit",
-            amount=10000.0,
+            amount_paise=1000000,
             description="Transfer to david (via Voice)",
             category="Transfers",
             channel="Voice",
@@ -110,7 +110,7 @@ def test_concurrent_voice_daily_cap_race():
             username="alice",
             date=today_str,
             type="Debit",
-            amount=4000.0,
+            amount_paise=400000,
             description="Transfer to emma (via Voice)",
             category="Transfers",
             channel="Voice",
@@ -119,7 +119,7 @@ def test_concurrent_voice_daily_cap_race():
         session.commit()
 
     results, errors = _run_concurrent_pair(
-        lambda s: execute_transfer(s, "alice", "bob", 800.0, "savings", "voice", auth_method="mpin")
+        lambda s: execute_transfer(s, "alice", "bob", 80000, "savings", "voice", auth_method="mpin")
     )
 
     assert len(results) == 1, f"Expected 1 success, got {results} (errors={errors})"
@@ -130,29 +130,29 @@ def test_concurrent_voice_daily_cap_race():
     with Session(engine) as session:
         alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
         bob = session.exec(select(UserTable).where(UserTable.username == "bob")).first()
-        assert alice.savings_balance == pytest.approx(29200.0)
-        assert bob.savings_balance == pytest.approx(4000.0)
+        assert alice.savings_balance_paise == 2920000
+        assert bob.savings_balance_paise == 400000
 
 
 def test_rollback_when_recipient_credit_fails(monkeypatch):
     with Session(engine) as session:
         initial_tx_count = len(session.exec(select(TransactionTable)).all())
 
-    def fail_credit(session, recipient_username, amount):
+    def fail_credit(session, recipient_username, amount_paise):
         raise RuntimeError("Simulated database failure during recipient credit")
 
     monkeypatch.setattr(transfers, "_credit_recipient", fail_credit)
 
     with Session(engine) as session:
         with pytest.raises(RuntimeError, match="Simulated database failure"):
-            execute_transfer(session, "alice", "bob", 250.0, "savings", "web", auth_method="mpin")
+            execute_transfer(session, "alice", "bob", 25000, "savings", "web", auth_method="mpin")
 
     with Session(engine) as session:
         alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
         bob = session.exec(select(UserTable).where(UserTable.username == "bob")).first()
         final_tx_count = len(session.exec(select(TransactionTable)).all())
-        assert alice.savings_balance == pytest.approx(5420.50)
-        assert bob.savings_balance == pytest.approx(3200.00)
+        assert alice.savings_balance_paise == 542050
+        assert bob.savings_balance_paise == 320000
         assert final_tx_count == initial_tx_count
 
 
@@ -217,30 +217,30 @@ def test_bidirectional_concurrent_transfers_no_deadlock_20_runs():
             session.execute(text("DELETE FROM transaction WHERE username IN ('alice', 'bob')"))
             alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
             bob = session.exec(select(UserTable).where(UserTable.username == "bob")).first()
-            alice.savings_balance = 5000.0
-            bob.savings_balance = 3000.0
+            alice.savings_balance_paise = 500000
+            bob.savings_balance_paise = 300000
             session.add_all([alice, bob])
             session.commit()
 
-        initial_total = 5000.0 + 3000.0
+        initial_total_paise = 500000 + 300000
         barrier = threading.Barrier(2)
         results = []
         errors = []
         lock = threading.Lock()
 
-        def run_tx(sender_u: str, recip_u: str, amt: float):
+        def run_tx(sender_u: str, recip_u: str, amt_paise: int):
             with Session(engine) as s:
                 barrier.wait(timeout=10)
                 try:
-                    res = execute_transfer(s, sender_u, recip_u, amt, "savings", "web", auth_method="mpin")
+                    res = execute_transfer(s, sender_u, recip_u, amt_paise, "savings", "web", auth_method="mpin")
                     with lock:
                         results.append(res)
                 except Exception as exc:
                     with lock:
                         errors.append(exc)
 
-        t1 = threading.Thread(target=run_tx, args=("alice", "bob", 400.0))
-        t2 = threading.Thread(target=run_tx, args=("bob", "alice", 150.0))
+        t1 = threading.Thread(target=run_tx, args=("alice", "bob", 40000))
+        t2 = threading.Thread(target=run_tx, args=("bob", "alice", 15000))
         t1.start()
         t2.start()
         t1.join(timeout=15)
@@ -253,6 +253,6 @@ def test_bidirectional_concurrent_transfers_no_deadlock_20_runs():
         with Session(engine) as session:
             alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
             bob = session.exec(select(UserTable).where(UserTable.username == "bob")).first()
-            assert alice.savings_balance == pytest.approx(5000.0 - 400.0 + 150.0)
-            assert bob.savings_balance == pytest.approx(3000.0 + 400.0 - 150.0)
-            assert (alice.savings_balance + bob.savings_balance) == pytest.approx(initial_total)
+            assert alice.savings_balance_paise == 500000 - 40000 + 15000
+            assert bob.savings_balance_paise == 300000 + 40000 - 15000
+            assert (alice.savings_balance_paise + bob.savings_balance_paise) == initial_total_paise
