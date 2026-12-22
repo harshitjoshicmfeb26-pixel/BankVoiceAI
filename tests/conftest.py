@@ -114,6 +114,7 @@ _install_offline_llm_stub()
 # Safe to import application modules now
 from sqlalchemy import inspect as sa_inspect  # noqa: E402
 import main as app_main  # noqa: E402
+import agents_graph  # noqa: E402
 from database import engine, init_db  # noqa: E402
 from scripts.migrate_7a_paise import migrate_paise  # noqa: E402
 from state_store import get_state_store  # noqa: E402
@@ -135,6 +136,7 @@ def clean_test_state():
     """Reset mutable user/ledger tables and state store before each test."""
     assert (engine.url.database or "").endswith("_test")
     get_state_store().clear_all()
+    agents_graph._primary_breaker.reset()
 
     with engine.begin() as conn:
         conn.execute(text('TRUNCATE TABLE audit_event, transaction, fixed_deposit, "user" RESTART IDENTITY CASCADE'))
@@ -143,6 +145,7 @@ def clean_test_state():
     yield
 
     get_state_store().clear_all()
+    agents_graph._primary_breaker.reset()
 
 
 @pytest.fixture()

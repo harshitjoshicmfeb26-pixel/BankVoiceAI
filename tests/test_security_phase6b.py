@@ -348,12 +348,14 @@ def test_audit_records_all_transfer_reset_auth_and_lockout_events(client, monkey
         json={"pending_id": exp_pid, "frames": [frame]},
     ).status_code == 410
 
-    # Insufficient funds on chat typed-MPIN
-    c_insuff = client.post(
-        "/api/chat",
-        headers={"Authorization": f"Bearer {token}"},
-        json={"username": "alice", "message": "send 9000 from checking to bob", "language": "en-IN"},
-    )
+    # Insufficient funds on chat typed-MPIN (force simulation pending creation to exercise MPIN execution audit path)
+    with monkeypatch.context() as m:
+        m.setattr(chat_router.fast_path, "try_handle_fast_path", lambda *_a, **_kw: None)
+        c_insuff = client.post(
+            "/api/chat",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"username": "alice", "message": "send 9000 from checking to bob", "language": "en-IN"},
+        )
     assert c_insuff.json()["pending_transfer"] is True
     client.post(
         "/api/chat",

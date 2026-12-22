@@ -10,6 +10,7 @@ from decimal import Decimal
 from typing import Optional
 import httpx
 from fastapi import APIRouter, HTTPException, Depends, Request
+from fastapi.concurrency import run_in_threadpool
 from google.genai import errors as genai_errors
 from langchain_google_genai.chat_models import ChatGoogleGenerativeAIError, GoogleGenerativeAIError
 from langgraph.errors import GraphRecursionError
@@ -17,6 +18,7 @@ from sqlmodel import Session, select
 from langchain_core.messages import HumanMessage, AIMessage
 
 from audit import record_audit_event
+import fast_path
 import payment_auth
 from database import get_db_session
 from models import UserTable, TransactionTable, FixedDepositTable
@@ -34,6 +36,7 @@ from assistant import (
     pending_clarification_var,
     current_language_var,
     last_queried_transactions,
+    queried_transactions_box_var,
 )
 from state_store import get_state_store
 from agents_graph import agents_graph, last_llm_calls_var
@@ -300,6 +303,37 @@ def _audit_transfer_requested(
             "pending_id": tx_info.get("pending_id"),
         },
     )
+
+
+def _invoke_graph_sync(
+    inputs: dict,
+    *,
+    username: str,
+    effective_language: str,
+    raw_message: str,
+    clarification_box: dict,
+    llm_calls: list[dict],
+) -> tuple[dict, Optional[list]]:
+    tx_box: dict = {}
+    tok_user = current_user_var.set(username)
+    tok_lang = current_language_var.set(effective_language)
+    tok_msg = current_user_message_var.set(raw_message)
+    tok_clar = pending_clarification_var.set(clarification_box)
+    tok_calls = last_llm_calls_var.set(llm_calls)
+    tok_txs = last_queried_transactions.set(None)
+    tok_tx_box = queried_transactions_box_var.set(tx_box)
+    try:
+        result = agents_graph.invoke(inputs, config={"recursion_limit": 12})
+        queried_txs = tx_box["rows"] if "rows" in tx_box else last_queried_transactions.get()
+        return result, queried_txs
+    finally:
+        queried_transactions_box_var.reset(tok_tx_box)
+        last_queried_transactions.reset(tok_txs)
+        last_llm_calls_var.reset(tok_calls)
+        pending_clarification_var.reset(tok_clar)
+        current_user_message_var.reset(tok_msg)
+        current_language_var.reset(tok_lang)
+        current_user_var.reset(tok_user)
 
 
 @router.post("/api/chat")
@@ -718,6 +752,43 @@ async def chat_endpoint(
 
     chat_start_t0 = time.perf_counter()
     old_pending = store.get_pending_transfer(username)
+
+    fp_result = fast_path.try_handle_fast_path(session, username, request.message, effective_language)
+    if fp_result is not None:
+        pending_after = store.get_pending_transfer(username)
+        if fp_result["kind"] == "pending":
+            if old_pending is not None and pending_after and pending_after.get("pending_id") != old_pending.get("pending_id"):
+                _record_superseded_pending(username, old_pending, http_request)
+            response_text = _build_new_pending_transfer_message(pending_after, effective_language)
+            _audit_transfer_requested(username, request.message, pending_after, http_request)
+            has_pending = pending_after is not None
+        else:
+            response_text = fp_result["response_text"]
+            has_pending = store.has_pending_transfer(username)
+
+        total_ms = (time.perf_counter() - chat_start_t0) * 1000.0
+        _llm_logger.info(
+            "Chat /api/chat completed user=%s agent=%s models=[fast_path] total_latency_ms=%.1f",
+            username,
+            fp_result["active_agent"],
+            total_ms,
+        )
+        resp = _attach_pending_metadata(
+            {
+                "response": response_text,
+                "state": get_user_current_state(username, session),
+                "pending_transfer": has_pending,
+                "queried_transactions": fp_result.get("queried_transactions"),
+                "active_agent": fp_result["active_agent"],
+                "language": effective_language,
+            },
+            username,
+            session,
+            effective_language,
+        )
+        add_to_history(username, request.message, resp["response"])
+        return resp
+
     current_user_message_var.set(request.message)
     clarification_box: dict = {}
     pending_clarification_var.set(clarification_box)
@@ -736,21 +807,26 @@ async def chat_endpoint(
             }
             lang_name = lang_names.get((effective_language or "en-in").lower(), "English")
 
-            # Reset last queried transactions before generation
-            last_queried_transactions.set(None)
-
             # Build pruned message list without mutating stored chat history until the graph succeeds
             existing_history = store.get_chat_history(username)
             existing_history.append(HumanMessage(content=request.message))
             history_for_graph = prune_chat_history(existing_history)
 
-            # Invoke LangGraph multi-agent system with recursion guard
+            # Invoke LangGraph multi-agent system in threadpool (non-blocking) with recursion guard
             inputs = {
                 "messages": history_for_graph,
                 "db_user_name": db_user.name,
                 "language_name": lang_name
             }
-            result = agents_graph.invoke(inputs, config={"recursion_limit": 12})
+            result, queried_txs = await run_in_threadpool(
+                _invoke_graph_sync,
+                inputs,
+                username=username,
+                effective_language=effective_language,
+                raw_message=request.message,
+                clarification_box=clarification_box,
+                llm_calls=llm_calls,
+            )
             
             raw_content = result["messages"][-1].content
             if isinstance(raw_content, list):
@@ -811,9 +887,6 @@ async def chat_endpoint(
 
             # Save the updated messages list back to state store
             store.replace_chat_history(username, updated_messages)
-
-            # Retrieve the queried transactions from the tool call, if any
-            queried_txs = last_queried_transactions.get()
 
             # Expire session models to fetch updated balance state from DB tool adjustments
             session.expire_all()

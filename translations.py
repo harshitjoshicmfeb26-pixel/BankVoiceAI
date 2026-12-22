@@ -76,6 +76,21 @@ def get_translated_message(key: str, lang: str, **kwargs) -> str:
             "en-in": "I want to be sure I have the amount right. Please say just the amount and the name again, for example: send 200 rupees to Alice.",
             "hi-in": "मैं राशि के बारे में सुनिश्चित होना चाहता हूँ। कृपया केवल राशि और नाम फिर से बोलें, उदाहरण के लिए: send 200 rupees to Alice.",
             "mr-in": "रकमेबद्दल मला खात्री करायची आहे. कृपया फक्त रक्कम आणि नाव पुन्हा सांगा, उदाहरणार्थ: send 200 rupees to Alice."
+        },
+        "fast_balance_summary": {
+            "en-in": "Your account balances are:\n- Savings Account: ₹{savings_balance}\n- Checking Account: ₹{checking_balance}",
+            "hi-in": "आपके खाते की शेष राशि है:\n- बचत खाता: ₹{savings_balance}\n- चालू खाता: ₹{checking_balance}",
+            "mr-in": "तुमच्या खात्यातील शिल्लक खालीलप्रमाणे आहे:\n- बचत खाते: ₹{savings_balance}\n- चालू खाते: ₹{checking_balance}"
+        },
+        "fast_no_txs": {
+            "en-in": "No transactions found in your history.",
+            "hi-in": "आपके इतिहास में कोई लेन-देन नहीं मिला।",
+            "mr-in": "तुमच्या इतिहासामध्ये कोणतेही व्यवहार आढळले नाहीत."
+        },
+        "fast_tx_header": {
+            "en-in": "Here are the last {count} transactions in your history:\n\n| Date | Description | Category | Type | Amount |\n| :--- | :--- | :--- | :--- | :--- |\n",
+            "hi-in": "आपके इतिहास में पिछले {count} लेन-देन यहाँ हैं:\n\n| दिनांक | विवरण | श्रेणी | प्रकार | राशि |\n| :--- | :--- | :--- | :--- | :--- |\n",
+            "mr-in": "तुमच्या इतिहासातील शेवटचे {count} व्यवहार येथे आहेत:\n\n| तारीख | तपशील | श्रेणी | प्रकार | रक्कम |\n| :--- | :--- | :--- | :--- | :--- |\n"
         }
     }
     

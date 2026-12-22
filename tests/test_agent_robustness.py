@@ -111,7 +111,8 @@ def test_spoken_digits_hindi_devanagari_and_english_confirm_transfer(client, spo
     assert "[MPIN entered]" in history_contents
 
 
-def test_simulation_mode_send_money_creates_pending_transfer_without_crash(client):
+def test_simulation_mode_send_money_creates_pending_transfer_without_crash(client, monkeypatch):
+    monkeypatch.setattr(chat_router.fast_path, "try_handle_fast_path", lambda *_a, **_kw: None)
     token = _login_alice(client)
 
     resp = client.post(
@@ -138,6 +139,7 @@ def test_graph_recursion_error_returns_polite_reply_with_clean_history(client, m
         raise GraphRecursionError("Recursion limit reached")
 
     monkeypatch.setattr(chat_router, "client", object())
+    monkeypatch.setattr(chat_router.fast_path, "try_handle_fast_path", lambda *_a, **_kw: None)
     monkeypatch.setattr(chat_router.agents_graph, "invoke", fake_invoke)
 
     resp = client.post(
@@ -169,6 +171,7 @@ def test_unexpected_value_error_does_not_fallback_to_simulation_and_logs(client,
         raise ValueError("internal secret bug")
 
     monkeypatch.setattr(chat_router, "client", object())
+    monkeypatch.setattr(chat_router.fast_path, "try_handle_fast_path", lambda *_a, **_kw: None)
     monkeypatch.setattr(chat_router.agents_graph, "invoke", fake_invoke)
 
     with caplog.at_level(logging.ERROR):
@@ -194,6 +197,7 @@ def test_api_timeout_falls_back_to_simulation_mode(client, monkeypatch):
         raise httpx.ReadTimeout("timed out")
 
     monkeypatch.setattr(chat_router, "client", object())
+    monkeypatch.setattr(chat_router.fast_path, "try_handle_fast_path", lambda *_a, **_kw: None)
     monkeypatch.setattr(chat_router.agents_graph, "invoke", fake_invoke)
 
     resp = client.post(

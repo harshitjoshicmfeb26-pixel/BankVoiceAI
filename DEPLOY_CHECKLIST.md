@@ -196,6 +196,23 @@ Runbook for the single future AWS EC2 deployment after all planned phases are me
   - Confirm face-only approval succeeds up to `Rs 5,000.00` and requires `face+mpin` at `Rs 5,000.01`.
   - Note for Rollback: unlike Phases 1–6 (additive columns only), Phase 7A renames/drops the legacy float money columns, so rolling back to pre-7A code requires restoring the pre-7A database backup with `pg_restore`.
 
+### Phase 7B (`v12-before-7b..phase-7-quality`) — Chat Speed, Quota Circuit Breaker & Fast Path
+- **New / updated environment variable NAMES and code defaults:**
+  - `GEMINI_PRIMARY_MODEL` — default `gemini-3.5-flash` (`agents_graph.py`; used as primary LLM when not cooling down)
+  - `GEMINI_FALLBACK_MODEL` — default `gemini-3.5-flash-lite` (`agents_graph.py`; immediate fallback when primary hits `429`/quota cooldown or fails after max 1 transient retry)
+  - Note: both names added with empty values in `.env.aws.template`; per-call timeout is `15.0s` (`LLM_TIMEOUT_SECONDS`) and default quota cooldown is `600.0s` (`DEFAULT_BREAKER_COOLDOWN_SECONDS`, overridden by server `retry_delay` when provided).
+- **Automatic `init_db()` schema migrations:**
+  - None.
+- **`deploy/` changes & service reloads:**
+  - None (no container or Nginx config changes; rebuild/restart `app` with `docker compose --env-file .env.aws up -d --build`).
+- **Dependencies / new models:**
+  - None.
+- **One-off scripts / data migrations (in order):**
+  - None (`scripts/measure_chat_latency.py` is an optional dev/benchmark utility).
+- **Phase-specific smoke tests & rollback:**
+  - Send `"what is my balance"`, `"show my last 5 transactions"`, and `"send 200 to alice"` -> confirm logs show `Chat fast_path=hit` with `0` LLM calls and sub-100ms server latency; send `"branch timings"` or `"what are the FD interest rates"` -> confirm normal LLM + RAG flow works cleanly.
+  - Code rollback: `git checkout v12-before-7b` and rebuild `app` (`docker compose --env-file .env.aws up -d --build`) — no database changes to revert vs Phase 7A.
+
 ---
 
 ## 3. Phase 4 Data Steps (Run in Exact Order)

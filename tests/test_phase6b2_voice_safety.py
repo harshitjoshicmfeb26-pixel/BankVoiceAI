@@ -134,6 +134,7 @@ def test_agent_tool_call_with_ungrounded_amount_refused_and_logged(client, monke
             )
 
     monkeypatch.setattr(chat_router, "client", object())
+    monkeypatch.setattr(chat_router.fast_path, "try_handle_fast_path", lambda *_a, **_kw: None)
     monkeypatch.setattr(agents_graph, "account_llm_with_tools", MismatchTransferLLM())
 
     with caplog.at_level(logging.INFO, logger="bankvoiceai.llm"):

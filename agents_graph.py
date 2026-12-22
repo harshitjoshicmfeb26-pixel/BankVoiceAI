@@ -3,11 +3,15 @@ import re
 import time
 import logging
 import contextvars
-from typing import TypedDict, Annotated, Sequence
+import threading
+from typing import TypedDict, Annotated, Sequence, Optional
 from dotenv import load_dotenv
 
+import httpx
+from google.genai import errors as genai_errors
 from langchain_core.messages import BaseMessage, SystemMessage, HumanMessage, ToolMessage, AIMessage
 from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_google_genai.chat_models import ChatGoogleGenerativeAIError, GoogleGenerativeAIError
 from langgraph.graph import StateGraph, END
 from langgraph.graph.message import add_messages
 
@@ -49,32 +53,242 @@ def _invoke_llm_with_timing(llm, messages, node_name: str):
     return response
 
 
-# Primary model (gemini-3.5-flash) and Automatic Fallback model (gemini-3.5-flash-lite)
-# If the primary model encounters a quota limit (429), downtime (503), or deprecation,
-# LangChain automatically fails over to the backup model seamlessly.
-router_primary = ChatGoogleGenerativeAI(model="gemini-3.5-flash", google_api_key=api_key, temperature=0.0, max_retries=2, timeout=20.0)
-router_fallback = ChatGoogleGenerativeAI(model="gemini-3.5-flash-lite", google_api_key=api_key, temperature=0.0, max_retries=2, timeout=20.0)
-router_llm = router_primary.with_fallbacks([router_fallback])
+PRIMARY_MODEL_NAME = (os.getenv("GEMINI_PRIMARY_MODEL") or "gemini-3.5-flash").strip() or "gemini-3.5-flash"
+FALLBACK_MODEL_NAME = (os.getenv("GEMINI_FALLBACK_MODEL") or "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+LLM_TIMEOUT_SECONDS = 15.0
+DEFAULT_BREAKER_COOLDOWN_SECONDS = 600.0  # 10 minutes
 
-account_primary = ChatGoogleGenerativeAI(model="gemini-3.5-flash", google_api_key=api_key, temperature=0.2, max_retries=2, timeout=20.0)
-account_fallback = ChatGoogleGenerativeAI(model="gemini-3.5-flash-lite", google_api_key=api_key, temperature=0.2, max_retries=2, timeout=20.0)
+_RETRY_DELAY_PATTERNS = (
+    re.compile(r"retry\s*(?:in|after|delay)\s*[:=]?\s*(\d+(?:\.\d+)?)\s*s(?:ec(?:ond)?s?)?", re.IGNORECASE),
+    re.compile(r"retryDelay[\"'\s:=]+[\"']?(\d+(?:\.\d+)?)s", re.IGNORECASE),
+)
+_FALLBACK_API_ERROR_TYPES = (
+    GoogleGenerativeAIError,
+    ChatGoogleGenerativeAIError,
+    genai_errors.APIError,
+    httpx.HTTPError,
+    httpx.TimeoutException,
+    TimeoutError,
+)
 
-fd_primary = ChatGoogleGenerativeAI(model="gemini-3.5-flash", google_api_key=api_key, temperature=0.2, max_retries=2, timeout=20.0)
-fd_fallback = ChatGoogleGenerativeAI(model="gemini-3.5-flash-lite", google_api_key=api_key, temperature=0.2, max_retries=2, timeout=20.0)
 
-support_primary = ChatGoogleGenerativeAI(model="gemini-3.5-flash", google_api_key=api_key, temperature=0.2, max_retries=2, timeout=20.0)
-support_fallback = ChatGoogleGenerativeAI(model="gemini-3.5-flash-lite", google_api_key=api_key, temperature=0.2, max_retries=2, timeout=20.0)
+def _iter_exception_chain(exc: Exception):
+    seen = set()
+    cur = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        yield cur
+        cur = getattr(cur, "__cause__", None) or getattr(cur, "__context__", None)
 
-# Bind tools to the primary LLMs with automatic fallbacks to backup bound tools
-account_llm_with_tools = account_primary.bind_tools([get_transaction_history, send_money, get_balance]).with_fallbacks([
-    account_fallback.bind_tools([get_transaction_history, send_money, get_balance])
-])
-fd_llm_with_tools = fd_primary.bind_tools([get_fixed_deposit_details]).with_fallbacks([
-    fd_fallback.bind_tools([get_fixed_deposit_details])
-])
-support_llm_with_tools = support_primary.bind_tools([search_bank_knowledge_base]).with_fallbacks([
-    support_fallback.bind_tools([search_bank_knowledge_base])
-])
+
+def _get_exc_status_code(exc: Exception) -> Optional[int]:
+    for item in _iter_exception_chain(exc):
+        for attr in ("code", "status_code", "http_status"):
+            val = getattr(item, attr, None)
+            if isinstance(val, int):
+                return val
+        resp = getattr(item, "response", None)
+        if resp is not None:
+            sc = getattr(resp, "status_code", None)
+            if isinstance(sc, int):
+                return sc
+    return None
+
+
+def _is_quota_error(exc: Exception) -> bool:
+    status = _get_exc_status_code(exc)
+    if status == 429:
+        return True
+    for item in _iter_exception_chain(exc):
+        msg = str(item).lower()
+        if (
+            "429" in msg
+            or "resource_exhausted" in msg
+            or "quota" in msg
+            or "rate limit" in msg
+            or "too many requests" in msg
+        ):
+            return True
+    return False
+
+
+def _extract_retry_delay_seconds(exc: Exception) -> Optional[float]:
+    for item in _iter_exception_chain(exc):
+        retry_after = getattr(item, "retry_after", None)
+        if isinstance(retry_after, (int, float)) and retry_after > 0:
+            return float(retry_after)
+        resp = getattr(item, "response", None)
+        if resp is not None and getattr(resp, "headers", None):
+            ra_hdr = resp.headers.get("Retry-After") or resp.headers.get("retry-after")
+            if ra_hdr:
+                try:
+                    val = float(ra_hdr)
+                    if val > 0:
+                        return val
+                except ValueError:
+                    pass
+        msg = str(item)
+        for pat in _RETRY_DELAY_PATTERNS:
+            m = pat.search(msg)
+            if m:
+                try:
+                    val = float(m.group(1))
+                    if val > 0:
+                        return val
+                except ValueError:
+                    pass
+    return None
+
+
+def _is_retryable_transient_error(exc: Exception) -> bool:
+    if _is_quota_error(exc):
+        return False
+    status = _get_exc_status_code(exc)
+    if status is not None and 500 <= status <= 599:
+        return True
+    for item in _iter_exception_chain(exc):
+        if isinstance(item, (httpx.TimeoutException, TimeoutError)):
+            return True
+        msg = str(item).lower()
+        if any(
+            tok in msg
+            for tok in (
+                "timeout",
+                "timed out",
+                "500",
+                "502",
+                "503",
+                "504",
+                "service unavailable",
+                "unavailable",
+                "overloaded",
+            )
+        ):
+            return True
+    return False
+
+
+def _is_fallback_eligible_error(exc: Exception) -> bool:
+    return _is_quota_error(exc) or _is_retryable_transient_error(exc) or isinstance(exc, _FALLBACK_API_ERROR_TYPES)
+
+
+class ModelCircuitBreaker:
+    """Thread-safe cooldown breaker for the primary LLM model."""
+
+    def __init__(self, primary_name: str, clock=time.monotonic):
+        self.primary_name = primary_name
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._cooldown_until = 0.0
+        self._is_open_logged = False
+
+    def is_open(self) -> bool:
+        with self._lock:
+            return self._is_open_logged and self._clock() < self._cooldown_until
+
+    def record_quota_failure(self, cooldown_seconds: float) -> None:
+        secs = max(0.001, float(cooldown_seconds))
+        with self._lock:
+            self._cooldown_until = self._clock() + secs
+            if not self._is_open_logged:
+                self._is_open_logged = True
+                _llm_logger.warning(
+                    "LLM circuit breaker opened for primary model '%s': cooling down for %.1fs",
+                    self.primary_name,
+                    secs,
+                )
+
+    def record_success(self) -> None:
+        with self._lock:
+            if self._is_open_logged:
+                self._is_open_logged = False
+                self._cooldown_until = 0.0
+                _llm_logger.info(
+                    "LLM circuit breaker closed: primary model '%s' recovered",
+                    self.primary_name,
+                )
+
+    def reset(self) -> None:
+        with self._lock:
+            self._is_open_logged = False
+            self._cooldown_until = 0.0
+
+
+class CircuitBreakingLLM:
+    """Routes calls straight to fallback during cooldown; no retries on 429; max 1 retry on timeout/5xx."""
+
+    def __init__(self, primary, fallback, breaker: ModelCircuitBreaker):
+        self.primary = primary
+        self.fallback = fallback
+        self.breaker = breaker
+
+    def invoke(self, messages, **kwargs):
+        if self.breaker.is_open():
+            return self.fallback.invoke(messages, **kwargs)
+
+        try:
+            response = self.primary.invoke(messages, **kwargs)
+        except Exception as exc:
+            if _is_quota_error(exc):
+                delay = _extract_retry_delay_seconds(exc) or DEFAULT_BREAKER_COOLDOWN_SECONDS
+                self.breaker.record_quota_failure(delay)
+                return self.fallback.invoke(messages, **kwargs)
+
+            if _is_retryable_transient_error(exc):
+                try:
+                    response = self.primary.invoke(messages, **kwargs)
+                except Exception as retry_exc:
+                    if _is_quota_error(retry_exc):
+                        delay = _extract_retry_delay_seconds(retry_exc) or DEFAULT_BREAKER_COOLDOWN_SECONDS
+                        self.breaker.record_quota_failure(delay)
+                        return self.fallback.invoke(messages, **kwargs)
+                    if _is_fallback_eligible_error(retry_exc):
+                        return self.fallback.invoke(messages, **kwargs)
+                    raise
+                self.breaker.record_success()
+                return response
+
+            if _is_fallback_eligible_error(exc):
+                return self.fallback.invoke(messages, **kwargs)
+            raise
+
+        self.breaker.record_success()
+        return response
+
+
+_primary_breaker = ModelCircuitBreaker(PRIMARY_MODEL_NAME)
+
+# Primary model (env GEMINI_PRIMARY_MODEL) and Fallback model (env GEMINI_FALLBACK_MODEL).
+# max_retries=0 ensures Google/LangChain internals never sleep-retry on 429 before the circuit breaker fails over.
+router_primary = ChatGoogleGenerativeAI(model=PRIMARY_MODEL_NAME, google_api_key=api_key, temperature=0.0, max_retries=0, timeout=LLM_TIMEOUT_SECONDS)
+router_fallback = ChatGoogleGenerativeAI(model=FALLBACK_MODEL_NAME, google_api_key=api_key, temperature=0.0, max_retries=1, timeout=LLM_TIMEOUT_SECONDS)
+router_llm = CircuitBreakingLLM(router_primary, router_fallback, _primary_breaker)
+
+account_primary = ChatGoogleGenerativeAI(model=PRIMARY_MODEL_NAME, google_api_key=api_key, temperature=0.2, max_retries=0, timeout=LLM_TIMEOUT_SECONDS)
+account_fallback = ChatGoogleGenerativeAI(model=FALLBACK_MODEL_NAME, google_api_key=api_key, temperature=0.2, max_retries=1, timeout=LLM_TIMEOUT_SECONDS)
+
+fd_primary = ChatGoogleGenerativeAI(model=PRIMARY_MODEL_NAME, google_api_key=api_key, temperature=0.2, max_retries=0, timeout=LLM_TIMEOUT_SECONDS)
+fd_fallback = ChatGoogleGenerativeAI(model=FALLBACK_MODEL_NAME, google_api_key=api_key, temperature=0.2, max_retries=1, timeout=LLM_TIMEOUT_SECONDS)
+
+support_primary = ChatGoogleGenerativeAI(model=PRIMARY_MODEL_NAME, google_api_key=api_key, temperature=0.2, max_retries=0, timeout=LLM_TIMEOUT_SECONDS)
+support_fallback = ChatGoogleGenerativeAI(model=FALLBACK_MODEL_NAME, google_api_key=api_key, temperature=0.2, max_retries=1, timeout=LLM_TIMEOUT_SECONDS)
+
+# Bind tools to the primary LLMs with circuit-breaker failover to bound fallback tools
+account_llm_with_tools = CircuitBreakingLLM(
+    account_primary.bind_tools([get_transaction_history, send_money, get_balance]),
+    account_fallback.bind_tools([get_transaction_history, send_money, get_balance]),
+    _primary_breaker,
+)
+fd_llm_with_tools = CircuitBreakingLLM(
+    fd_primary.bind_tools([get_fixed_deposit_details]),
+    fd_fallback.bind_tools([get_fixed_deposit_details]),
+    _primary_breaker,
+)
+support_llm_with_tools = CircuitBreakingLLM(
+    support_primary.bind_tools([search_bank_knowledge_base]),
+    support_fallback.bind_tools([search_bank_knowledge_base]),
+    _primary_breaker,
+)
 
 # Define the state of our agent graph
 class AgentState(TypedDict):
@@ -148,8 +362,8 @@ def classify_intent_heuristically(messages: list) -> str:
 
     # 3. Keyword check
     account_keywords = {
-        "send", "transfer", "balance", "checking", "savings", "statement", 
-        "transaction", "history", "money", "pay", "debit", "credit", 
+        "send", "transfer", "balance", "balances", "checking", "savings", "statement",
+        "transaction", "transactions", "history", "money", "pay", "debit", "credit",
         "rupee", "rupees", "rs", "transferring", "account", "accounts",
         "भेज", "हस्तांतरण", "पैसे", "बैलेंस", "शेष", "शिल्लक", "व्यवहार", "इतिहास", "लेन"
     }

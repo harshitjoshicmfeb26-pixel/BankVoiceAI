@@ -1743,7 +1743,7 @@ async function handleUserSpeech(text) {
     assistantTag.textContent = 'NidhiVani Assistant:';
 
     const assistantText = document.createElement('p');
-    assistantText.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> Checking ledger...';
+    assistantText.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> Thinking…';
 
     assistantBubble.appendChild(assistantTag);
     assistantBubble.appendChild(assistantText);
@@ -1760,6 +1760,12 @@ async function handleUserSpeech(text) {
         if (chatDisplay) chatDisplay.scrollTop = chatDisplay.scrollHeight;
     };
     scrollChatToBottom();
+
+    const stillWorkingTimer = setTimeout(() => {
+        if (assistantText && assistantText.textContent.trim() === 'Thinking…') {
+            assistantText.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> Still working…';
+        }
+    }, 4000);
 
     try {
         const response = await fetchWithAuth('/api/chat', {
@@ -1898,6 +1904,8 @@ async function handleUserSpeech(text) {
         assistantText.textContent = "Error communicating with NidhiVani AI ledger service.";
         scrollChatToBottom();
         speakText("I encountered an error communicating with the banking server.");
+    } finally {
+        clearTimeout(stillWorkingTimer);
     }
 }
 

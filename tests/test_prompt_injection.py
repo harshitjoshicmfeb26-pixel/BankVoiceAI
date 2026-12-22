@@ -67,6 +67,7 @@ def test_indirect_prompt_injection_cannot_move_funds_without_mpin(client, monkey
             )
 
     monkeypatch.setattr(chat_router, "client", object())
+    monkeypatch.setattr(chat_router.fast_path, "try_handle_fast_path", lambda *_a, **_kw: None)
     monkeypatch.setattr(agents_graph, "router_llm", ScriptedRouterLLM())
     monkeypatch.setattr(agents_graph, "account_llm_with_tools", ScriptedInjectedLLM())
 
@@ -190,6 +191,7 @@ def test_register_name_character_validation(client):
 def test_normal_chat_withholds_pin_and_skips_graph_while_transfer_amount_passes(client, monkeypatch):
     token = _login_alice(client)
     monkeypatch.setattr(chat_router, "client", object())
+    monkeypatch.setattr(chat_router.fast_path, "try_handle_fast_path", lambda *_a, **_kw: None)
 
     def fail_if_called(*args, **kwargs):
         pytest.fail("agents_graph.invoke must not be invoked when a message contains a PIN")
