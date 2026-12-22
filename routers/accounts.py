@@ -6,6 +6,7 @@ from sqlmodel import Session, select
 
 from database import get_db_session
 from models import UserTable, TransactionTable
+from money import paise_to_rupees_decimal
 from utils import get_user_current_state, get_current_user
 
 router = APIRouter()
@@ -44,7 +45,7 @@ async def transactions_endpoint(
                 "id": tx.id,
                 "date": tx.date,
                 "type": tx.type,
-                "amount": tx.amount,
+                "amount": paise_to_rupees_decimal(int(tx.amount_paise)),
                 "description": tx.description,
                 "category": tx.category
             }

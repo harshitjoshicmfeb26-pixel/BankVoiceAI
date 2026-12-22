@@ -29,3 +29,5 @@
 * **General Email Support**: `support@nidhivani.in`
 * **Grievance Redressal Officer**: Mr. Rajesh Sharma, Principal Nodal Officer, Email: `grievance@nidhivani.in`, Telephone: `022-22894500`.
 * **Banking Ombudsman Scheme**: If a customer complaint is not resolved within 30 days, customers may escalate to the RBI Banking Ombudsman via the CMS portal at `https://cms.rbi.org.in`.
+
+Last updated: 2026-12-22

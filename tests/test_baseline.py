@@ -60,8 +60,8 @@ def test_direct_transfer_correct_mpin_moves_funds(client):
     with Session(engine) as session:
         alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
         bob = session.exec(select(UserTable).where(UserTable.username == "bob")).first()
-        assert alice.savings_balance == pytest.approx(5420.50 - amount)
-        assert bob.savings_balance == pytest.approx(3200.00 + amount)
+        assert alice.savings_balance_paise == 542050 - 25000
+        assert bob.savings_balance_paise == 320000 + 25000
 
 
 def test_direct_transfer_wrong_mpin_does_not_move_funds(client):
@@ -84,8 +84,8 @@ def test_direct_transfer_wrong_mpin_does_not_move_funds(client):
     with Session(engine) as session:
         alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
         bob = session.exec(select(UserTable).where(UserTable.username == "bob")).first()
-        assert alice.savings_balance == pytest.approx(5420.50)
-        assert bob.savings_balance == pytest.approx(3200.00)
+        assert alice.savings_balance_paise == 542050
+        assert bob.savings_balance_paise == 320000
 
 
 def test_voice_per_transaction_cap():
@@ -98,7 +98,7 @@ def test_voice_per_transaction_cap():
     res_allowed = send_money(recipient="bob", amount=500.0, source_account="savings")
     pending = get_state_store().get_pending_transfer("alice")
     assert pending is not None
-    assert pending["amount"] == 500.0
+    assert pending["amount_paise"] == 50000
     assert "confirm" in res_allowed.lower() or "mpin" in res_allowed.lower()
 
 
@@ -111,7 +111,7 @@ def test_voice_daily_cumulative_cap():
             username="alice",
             date=today_str,
             type="Debit",
-            amount=12000.0,
+            amount_paise=1200000,
             description="Transfer to charlie (via Voice)",
             category="Transfers",
             channel="Voice",
@@ -120,7 +120,7 @@ def test_voice_daily_cumulative_cap():
             username="alice",
             date=today_str,
             type="Debit",
-            amount=10000.0,
+            amount_paise=1000000,
             description="Transfer to david (via Voice)",
             category="Transfers",
             channel="Voice",
@@ -136,7 +136,7 @@ def test_voice_daily_cumulative_cap():
     res_ok = send_money(recipient="bob", amount=500.0, source_account="savings")
     pending = get_state_store().get_pending_transfer("alice")
     assert pending is not None
-    assert pending["amount"] == 500.0
+    assert pending["amount_paise"] == 50000
 
 
 def test_voice_mpin_execution_gate_blocks_over_cap(client):
@@ -144,7 +144,7 @@ def test_voice_mpin_execution_gate_blocks_over_cap(client):
 
     with Session(engine) as session:
         alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
-        alice.savings_balance = 20000.0
+        alice.savings_balance_paise = 2000000
         session.add(alice)
         session.commit()
 
@@ -154,7 +154,7 @@ def test_voice_mpin_execution_gate_blocks_over_cap(client):
         {
             "recipient_username": "bob",
             "recipient_name": "Bob Jones",
-            "amount": 15000.0,
+            "amount_paise": 1500000,
             "source_account": "savings",
         },
     )
@@ -170,8 +170,8 @@ def test_voice_mpin_execution_gate_blocks_over_cap(client):
     with Session(engine) as session:
         alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
         bob = session.exec(select(UserTable).where(UserTable.username == "bob")).first()
-        assert alice.savings_balance == pytest.approx(20000.0)
-        assert bob.savings_balance == pytest.approx(3200.00)
+        assert alice.savings_balance_paise == 2000000
+        assert bob.savings_balance_paise == 320000
 
 
 def test_jwt_secret_loader_resiliency():

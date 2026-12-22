@@ -56,8 +56,8 @@ def test_form_path_lockout_and_blocks_correct_mpin(client):
     with Session(engine) as session:
         alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
         bob = session.exec(select(UserTable).where(UserTable.username == "bob")).first()
-        assert alice.savings_balance == pytest.approx(5420.50)
-        assert bob.savings_balance == pytest.approx(3200.00)
+        assert alice.savings_balance_paise == 542050
+        assert bob.savings_balance_paise == 320000
 
 
 def test_shared_counter_across_chat_and_form_paths(client):
@@ -144,8 +144,8 @@ def test_lock_expiry_restores_transfers_and_resets_counter(client):
     with Session(engine) as session:
         alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
         bob = session.exec(select(UserTable).where(UserTable.username == "bob")).first()
-        assert alice.savings_balance == pytest.approx(5320.50)
-        assert bob.savings_balance == pytest.approx(3300.00)
+        assert alice.savings_balance_paise == 532050
+        assert bob.savings_balance_paise == 330000
         assert alice.failed_mpin_attempts == 0
         assert alice.mpin_locked_until is None
 
@@ -235,7 +235,7 @@ def test_reset_face_five_wrong_mpins_lock_account_and_block_transfer(client):
     with Session(engine) as session:
         alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
         assert alice.face_image is None
-        assert alice.savings_balance == pytest.approx(5420.50)
+        assert alice.savings_balance_paise == 542050
 
 
 def test_reset_voice_and_transfer_form_share_lockout_counter(client):

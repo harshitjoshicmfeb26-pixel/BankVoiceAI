@@ -14,7 +14,7 @@
 * **Over 1 Year up to 3 Years**: 7.10% per annum (Highest yield standard slab).
 * **Above 3 Years up to 5 Years**: 6.75% per annum.
 * **5 Years Tax-Saving FD**: 6.50% per annum (Locked-in period of 5 years under Section 80C).
-* **Senior Citizen Privilege**: Additional 0.50% (50 basis points) preferential interest across all tenures for Indian resident citizens aged 60 and above. For example, 1-year FD for senior citizens yields 7.30% per annum.
+* **Senior Citizen Privilege**: Additional 0.50% (50 basis points) preferential interest across all tenures for Indian resident citizens aged 60 and above. Specifically, senior citizen rates are: **1 Year: 7.30% p.a.**, **Over 1 Year up to 3 Years: 7.60% p.a.**, and **5 Years Tax-Saving FD: 7.00% p.a.** (standard 7–45 days 4.00%, 46–179 days 5.25%, 180–364 days 6.00%, 3–5 years 7.25%).
 * **Premature Withdrawal Penalty**: 0.50% deduction from applicable interest rate for the period the deposit remained with the bank. No penalty if withdrawn after 2 years on 3-year deposits.
 
 ## 3. Recurring Deposit (RD) Rates
@@ -36,3 +36,5 @@
 * **Cheque Return / Bounce Penalty (Financial reasons)**: ₹350 per instance.
 * **Account Statement Generation (Email / PDF)**: Free (₹0) on voice request and web portal.
 * **Physical Duplicate Statement (at Branch)**: ₹50 per statement.
+
+Last updated: 2026-12-22

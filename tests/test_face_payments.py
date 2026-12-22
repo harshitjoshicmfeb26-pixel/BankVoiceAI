@@ -16,6 +16,7 @@ import routers.chat as chat_router
 from database import engine
 from face_verification import FaceVerificationResult
 from models import TransactionTable, UserTable
+from money import to_paise
 from state_store import get_state_store
 from transfers import FaceApprovalNotAllowed, TransferError, execute_transfer
 
@@ -36,7 +37,7 @@ def _make_dummy_frame() -> str:
 def _set_user_balance(username: str, savings: float) -> None:
     with Session(engine) as session:
         user = session.exec(select(UserTable).where(UserTable.username == username)).first()
-        user.savings_balance = savings
+        user.savings_balance_paise = to_paise(savings, allow_zero=True)
         user.failed_face_attempts = 0
         user.face_locked_until = None
         user.failed_mpin_attempts = 0
@@ -159,7 +160,7 @@ def test_face_only_success_at_5000_and_requires_mpin_at_5001(client, monkeypatch
             .where(TransactionTable.username == "alice", TransactionTable.type.ilike("debit"))
             .order_by(TransactionTable.id.desc())
         ).first()
-        assert alice_debit.amount == pytest.approx(5001.0)
+        assert alice_debit.amount_paise == 500100
         assert alice_debit.auth_method == "face+mpin"
 
 
@@ -177,7 +178,7 @@ def test_rolling_cap_and_mpin_reset_and_approval_requirements_endpoint(client, m
                 username="alice",
                 date=old_date,
                 type="Debit",
-                amount=9500.0,
+                amount_paise=950000,
                 description="Old face transfer",
                 category="Transfers",
                 channel="Voice",
@@ -300,7 +301,7 @@ def test_execute_transfer_enforces_face_limits_and_concurrent_cap_atomically():
                 session,
                 "alice",
                 "bob",
-                5001.0,
+                500100,
                 "savings",
                 "web",
                 auth_method="face",
@@ -308,10 +309,10 @@ def test_execute_transfer_enforces_face_limits_and_concurrent_cap_atomically():
 
     # 2. Direct execute_transfer refuses auth_method='face' over rolling cap (4000+4000+3000)
     with Session(engine) as session:
-        execute_transfer(session, "alice", "bob", 4000.0, "savings", "web", auth_method="face")
-        execute_transfer(session, "alice", "bob", 4000.0, "savings", "web", auth_method="face")
+        execute_transfer(session, "alice", "bob", 400000, "savings", "web", auth_method="face")
+        execute_transfer(session, "alice", "bob", 400000, "savings", "web", auth_method="face")
         with pytest.raises(FaceApprovalNotAllowed, match="MPIN required for this transfer."):
-            execute_transfer(session, "alice", "bob", 3000.0, "savings", "web", auth_method="face")
+            execute_transfer(session, "alice", "bob", 300000, "savings", "web", auth_method="face")
 
     # 3. Concurrency: seed 2000 face-only spent (so 8000 remaining), then fire two concurrent 4500 face transfers.
     # Repeated 10 times; exactly one succeeds and one raises FaceApprovalNotAllowed.
@@ -319,13 +320,13 @@ def test_execute_transfer_enforces_face_limits_and_concurrent_cap_atomically():
         with Session(engine) as session:
             alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
             bob = session.exec(select(UserTable).where(UserTable.username == "bob")).first()
-            alice.savings_balance = 20000.0
-            bob.savings_balance = 3000.0
+            alice.savings_balance_paise = 2000000
+            bob.savings_balance_paise = 300000
             session.add_all([alice, bob])
             session.commit()
             # Clear earlier debits by anchoring with an MPIN transfer, then a 2000 face-only transfer
-            execute_transfer(session, "alice", "bob", 10.0, "savings", "web", auth_method="mpin")
-            execute_transfer(session, "alice", "bob", 2000.0, "savings", "web", auth_method="face")
+            execute_transfer(session, "alice", "bob", 1000, "savings", "web", auth_method="mpin")
+            execute_transfer(session, "alice", "bob", 200000, "savings", "web", auth_method="face")
 
         barrier = threading.Barrier(2)
         results = []
@@ -336,7 +337,7 @@ def test_execute_transfer_enforces_face_limits_and_concurrent_cap_atomically():
             with Session(engine) as s:
                 barrier.wait(timeout=10)
                 try:
-                    res = execute_transfer(s, "alice", "bob", 4500.0, "savings", "web", auth_method="face")
+                    res = execute_transfer(s, "alice", "bob", 450000, "savings", "web", auth_method="face")
                     with lock:
                         results.append(res)
                 except Exception as exc:
@@ -356,7 +357,7 @@ def test_execute_transfer_enforces_face_limits_and_concurrent_cap_atomically():
 
         with Session(engine) as session:
             alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
-            assert alice.savings_balance == pytest.approx(20000.0 - 10.0 - 2000.0 - 4500.0)
+            assert alice.savings_balance_paise == 2000000 - 1000 - 200000 - 450000
 
 
 def test_pending_transfer_mismatch_expiry_and_single_use(client, monkeypatch):
@@ -591,12 +592,13 @@ def test_payment_auth_constants_and_shared_verifier_no_side_effects(monkeypatch)
     monkeypatch.delenv("FACE_ONLY_MAX_PER_TX", raising=False)
     monkeypatch.delenv("FACE_ONLY_ROLLING_CAP", raising=False)
     monkeypatch.delenv("PENDING_TRANSFER_TTL_SECONDS", raising=False)
-    assert payment_auth._load_positive_float_env("FACE_ONLY_MAX_PER_TX", payment_auth.DEFAULT_FACE_ONLY_MAX_PER_TX) == 5000.0
-    assert payment_auth._load_positive_float_env("FACE_ONLY_ROLLING_CAP", payment_auth.DEFAULT_FACE_ONLY_ROLLING_CAP) == 10000.0
+    assert payment_auth._load_positive_paise_env("FACE_ONLY_MAX_PER_TX", payment_auth.DEFAULT_FACE_ONLY_MAX_PER_TX_PAISE) == 500000
+    assert payment_auth._load_positive_paise_env("FACE_ONLY_ROLLING_CAP", payment_auth.DEFAULT_FACE_ONLY_ROLLING_CAP_PAISE) == 1000000
     assert payment_auth._load_positive_int_env("PENDING_TRANSFER_TTL_SECONDS", payment_auth.DEFAULT_PENDING_TRANSFER_TTL_SECONDS) == 180
 
     monkeypatch.setenv("FACE_ONLY_MAX_PER_TX", "-5")
-    assert payment_auth._load_positive_float_env("FACE_ONLY_MAX_PER_TX", payment_auth.DEFAULT_FACE_ONLY_MAX_PER_TX) == 5000.0
+    with pytest.raises(ValueError, match="Invalid FACE_ONLY_MAX_PER_TX"):
+        payment_auth._load_positive_paise_env("FACE_ONLY_MAX_PER_TX", payment_auth.DEFAULT_FACE_ONLY_MAX_PER_TX_PAISE)
 
     # verify_face_frames returns structured result without throwing HTTP errors or touching lockout counters
     import asyncio
@@ -713,8 +715,8 @@ def test_pending_prompts_reason_and_cancel_endpoint(client, monkeypatch):
 
     # 4. Over rolling cap -> face+mpin prompt includes rolling total explanation (and Hindi/Marathi support)
     with Session(engine) as session:
-        execute_transfer(session, "alice", "bob", 4000.0, "savings", "web", auth_method="face")
-        execute_transfer(session, "alice", "bob", 4000.0, "savings", "web", auth_method="face")
+        execute_transfer(session, "alice", "bob", 400000, "savings", "web", auth_method="face")
+        execute_transfer(session, "alice", "bob", 400000, "savings", "web", auth_method="face")
 
     chat_cap = client.post(
         "/api/chat",

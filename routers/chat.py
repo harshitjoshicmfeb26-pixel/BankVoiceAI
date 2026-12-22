@@ -6,9 +6,11 @@ import os
 import base64
 import secrets
 import time
+from decimal import Decimal
 from typing import Optional
 import httpx
 from fastapi import APIRouter, HTTPException, Depends, Request
+from fastapi.concurrency import run_in_threadpool
 from google.genai import errors as genai_errors
 from langchain_google_genai.chat_models import ChatGoogleGenerativeAIError, GoogleGenerativeAIError
 from langgraph.errors import GraphRecursionError
@@ -16,9 +18,11 @@ from sqlmodel import Session, select
 from langchain_core.messages import HumanMessage, AIMessage
 
 from audit import record_audit_event
+import fast_path
 import payment_auth
 from database import get_db_session
 from models import UserTable, TransactionTable, FixedDepositTable
+from money import paise_to_rupees_decimal, paise_to_rupees_str, to_paise
 from rate_limit import (
     PAYMENT_APPROVAL_RATE_LIMIT_MAX,
     PAYMENT_APPROVAL_RATE_LIMIT_WINDOW_SECONDS,
@@ -32,6 +36,8 @@ from assistant import (
     pending_clarification_var,
     current_language_var,
     last_queried_transactions,
+    queried_transactions_box_var,
+    last_rag_result_box_var,
 )
 from state_store import get_state_store
 from agents_graph import agents_graph, last_llm_calls_var
@@ -112,7 +118,7 @@ def _record_superseded_pending(username: str, old_pending: dict, http_request: R
         details={
             "reason": "superseded",
             "pending_id": old_pending.get("pending_id"),
-            "amount": old_pending.get("amount"),
+            "amount_paise": old_pending.get("amount_paise"),
             "recipient": old_pending.get("recipient_username"),
         },
     )
@@ -121,8 +127,8 @@ def _record_superseded_pending(username: str, old_pending: dict, http_request: R
 def _record_clarification_requested(
     username: str,
     raw_message: str,
-    found_numbers: list[float],
-    proposed_amount: Optional[float],
+    found_numbers: list[Decimal],
+    proposed_amount: Optional[Decimal],
     reason: Optional[str],
     http_request: Request,
 ) -> None:
@@ -134,8 +140,12 @@ def _record_clarification_requested(
         request=http_request,
         details={
             "message": safe_msg,
-            "numbers": found_numbers,
-            "proposed_amount": proposed_amount,
+            "numbers": [format(n, "f") if isinstance(n, Decimal) else str(n) for n in found_numbers],
+            "proposed_amount": (
+                (format(proposed_amount, "f") if isinstance(proposed_amount, Decimal) else str(proposed_amount))
+                if proposed_amount is not None
+                else None
+            ),
             "reason": reason,
         },
     )
@@ -150,11 +160,8 @@ def _build_recipient_resolution_prompt(possible: list[dict], effective_language:
     return f"I found multiple matches. Did you mean {options_str}? Please specify the recipient's name or username."
 
 
-def _fmt_inr(val: float) -> str:
-    num = float(val)
-    if num.is_integer():
-        return f"{int(num):,}"
-    return f"{num:,.2f}"
+def _fmt_inr_paise(paise_val: int) -> str:
+    return paise_to_rupees_str(int(paise_val), symbol="", grouping=True, strip_whole_decimals=True)
 
 
 def _build_new_pending_transfer_message(transfer_info: dict, effective_language: str) -> str:
@@ -163,7 +170,8 @@ def _build_new_pending_transfer_message(transfer_info: dict, effective_language:
             transfer_info.get("possible_recipients", []),
             effective_language,
         )
-    amount_str = _fmt_inr(float(transfer_info["amount"]))
+    amount_paise = int(transfer_info["amount_paise"])
+    amount_str = _fmt_inr_paise(amount_paise)
     recipient_name = transfer_info["recipient_name"]
     required = transfer_info.get("required", "face")
     if required == "face+mpin":
@@ -178,15 +186,15 @@ def _build_new_pending_transfer_message(transfer_info: dict, effective_language:
             reason_msg = get_translated_message(
                 "reason_over_per_tx",
                 effective_language,
-                face_only_max=_fmt_inr(float(transfer_info.get("face_only_max", payment_auth.FACE_ONLY_MAX_PER_TX))),
+                face_only_max=_fmt_inr_paise(int(transfer_info.get("face_only_max_paise", payment_auth.FACE_ONLY_MAX_PER_TX_PAISE))),
             )
             return f"{base_msg} {reason_msg}"
         if reason == "over_rolling_cap":
             reason_msg = get_translated_message(
                 "reason_over_rolling_cap",
                 effective_language,
-                rolling_total=_fmt_inr(float(transfer_info.get("rolling_total", 0.0))),
-                face_only_cap=_fmt_inr(float(transfer_info.get("face_only_cap", payment_auth.FACE_ONLY_ROLLING_CAP))),
+                rolling_total=_fmt_inr_paise(int(transfer_info.get("rolling_total_paise", 0))),
+                face_only_cap=_fmt_inr_paise(int(transfer_info.get("face_only_cap_paise", payment_auth.FACE_ONLY_ROLLING_CAP_PAISE))),
             )
             return f"{base_msg} {reason_msg}"
         return base_msg
@@ -215,13 +223,61 @@ def add_to_history(username: str, user_message: str, assistant_response: str):
     )
 
 
+_SPEECH_MONEY_RE = re.compile(
+    r"(?:₹\s*[\d,]+|(?:^|[\s:(])[-+]?\s*(?:rs\.?|inr)\s*[\d,]+|[\d,]+(?:\.\d+)?\s*(?:rupees?|rupaye|inr|रुपये|रुपए)\b)",
+    re.IGNORECASE,
+)
+_SPEECH_BALANCE_OR_PRINCIPAL_RE = re.compile(
+    r"(?:\b(?:savings\s+account|checking\s+account|current\s+account|balance|balances|principal)\b|बैलेंस|शिल्लक|शेष\s+राशि|मुद्दल|मूलधन)",
+    re.IGNORECASE,
+)
+_MD_TABLE_SEP_RE = re.compile(r"^\s*\|[\s:\-|]+\|\s*$", re.MULTILINE)
+_MD_TABLE_ROW_RE = re.compile(r"^\s*\|.*\|\s*$", re.MULTILINE)
+
+
+def build_speech_text(
+    response_text: str,
+    effective_language: str,
+    *,
+    queried_transactions=None,
+) -> str:
+    """
+    Build spoken output for /api/chat (Private Voice Mode):
+    never speak money amounts, balances, transaction tables, or FD principals aloud;
+    return a short screen cue instead, otherwise return the plain text without markdown tables.
+    """
+    text = response_text or ""
+    normalized = text.translate(_DEVANAGARI_DIGITS)
+
+    has_tx_rows = isinstance(queried_transactions, list) and len(queried_transactions) > 0
+    has_md_table = bool(_MD_TABLE_SEP_RE.search(text))
+    has_money = bool(_SPEECH_MONEY_RE.search(normalized))
+    has_balance_num = bool(_SPEECH_BALANCE_OR_PRINCIPAL_RE.search(normalized) and re.search(r"\d", normalized))
+
+    if has_tx_rows or has_md_table or has_money or has_balance_num:
+        return get_translated_message("speech_details_cue", effective_language)
+
+    plain = _MD_TABLE_ROW_RE.sub("", text)
+    plain = re.sub(r"[`*_#]+", "", plain)
+    return " ".join(plain.split())
+
+
+def _with_speech_text(resp: dict, effective_language: str) -> dict:
+    resp["speech_text"] = build_speech_text(
+        resp.get("response", ""),
+        effective_language,
+        queried_transactions=resp.get("queried_transactions"),
+    )
+    return resp
+
+
 def _attach_pending_metadata(resp: dict, username: str, session: Session, effective_language: str) -> dict:
     if not resp.get("pending_transfer"):
-        return resp
+        return _with_speech_text(resp, effective_language)
     store = get_state_store()
     tx_info = store.get_pending_transfer(username)
     if not tx_info:
-        return resp
+        return _with_speech_text(resp, effective_language)
     changed = False
     if "pending_id" not in tx_info:
         tx_info["pending_id"] = secrets.token_urlsafe(16)
@@ -229,13 +285,13 @@ def _attach_pending_metadata(resp: dict, username: str, session: Session, effect
     if "created_at" not in tx_info:
         tx_info["created_at"] = time.time()
         changed = True
-    if "required" not in tx_info or "rolling_total" not in tx_info:
-        approval_info = payment_auth.evaluate_approval(session, username, float(tx_info["amount"]))
+    if "required" not in tx_info or "rolling_total_paise" not in tx_info:
+        approval_info = payment_auth.evaluate_approval(session, username, int(tx_info["amount_paise"]))
         tx_info["required"] = approval_info["required"]
         tx_info["reason"] = approval_info["reason"]
-        tx_info["rolling_total"] = approval_info["rolling_total"]
-        tx_info["face_only_max"] = approval_info["face_only_max"]
-        tx_info["face_only_cap"] = approval_info["face_only_cap"]
+        tx_info["rolling_total_paise"] = approval_info["rolling_total_paise"]
+        tx_info["face_only_max_paise"] = approval_info["face_only_max_paise"]
+        tx_info["face_only_cap_paise"] = approval_info["face_only_cap_paise"]
         changed = True
     if "face_failures" not in tx_info:
         tx_info["face_failures"] = 0
@@ -248,10 +304,14 @@ def _attach_pending_metadata(resp: dict, username: str, session: Session, effect
     resp["pending_id"] = tx_info["pending_id"]
     resp["required_approval"] = tx_info["required"]
     resp["reason"] = tx_info.get("reason")
-    resp["rolling_total"] = tx_info.get("rolling_total", 0.0)
-    resp["face_only_max"] = tx_info.get("face_only_max", float(payment_auth.FACE_ONLY_MAX_PER_TX))
-    resp["face_only_cap"] = tx_info.get("face_only_cap", float(payment_auth.FACE_ONLY_ROLLING_CAP))
-    return resp
+    resp["rolling_total"] = paise_to_rupees_decimal(int(tx_info.get("rolling_total_paise", 0)))
+    resp["face_only_max"] = paise_to_rupees_decimal(
+        int(tx_info.get("face_only_max_paise", payment_auth.FACE_ONLY_MAX_PER_TX_PAISE))
+    )
+    resp["face_only_cap"] = paise_to_rupees_decimal(
+        int(tx_info.get("face_only_cap_paise", payment_auth.FACE_ONLY_ROLLING_CAP_PAISE))
+    )
+    return _with_speech_text(resp, effective_language)
 
 
 def _is_pending_expired(tx_info: dict) -> bool:
@@ -285,13 +345,47 @@ def _audit_transfer_requested(
         request=http_request,
         details={
             "message": safe_message,
-            "amount": tx_info.get("amount"),
+            "amount_paise": tx_info.get("amount_paise"),
             "recipient": tx_info.get("recipient_username"),
             "required": tx_info.get("required"),
             "reason": tx_info.get("reason"),
             "pending_id": tx_info.get("pending_id"),
         },
     )
+
+
+def _invoke_graph_sync(
+    inputs: dict,
+    *,
+    username: str,
+    effective_language: str,
+    raw_message: str,
+    clarification_box: dict,
+    llm_calls: list[dict],
+) -> tuple[dict, Optional[list]]:
+    tx_box: dict = {}
+    rag_box: dict = {}
+    tok_user = current_user_var.set(username)
+    tok_lang = current_language_var.set(effective_language)
+    tok_msg = current_user_message_var.set(raw_message)
+    tok_clar = pending_clarification_var.set(clarification_box)
+    tok_calls = last_llm_calls_var.set(llm_calls)
+    tok_txs = last_queried_transactions.set(None)
+    tok_tx_box = queried_transactions_box_var.set(tx_box)
+    tok_rag = last_rag_result_box_var.set(rag_box)
+    try:
+        result = agents_graph.invoke(inputs, config={"recursion_limit": 12})
+        queried_txs = tx_box["rows"] if "rows" in tx_box else last_queried_transactions.get()
+        return result, queried_txs
+    finally:
+        last_rag_result_box_var.reset(tok_rag)
+        queried_transactions_box_var.reset(tok_tx_box)
+        last_queried_transactions.reset(tok_txs)
+        last_llm_calls_var.reset(tok_calls)
+        pending_clarification_var.reset(tok_clar)
+        current_user_message_var.reset(tok_msg)
+        current_language_var.reset(tok_lang)
+        current_user_var.reset(tok_user)
 
 
 @router.post("/api/chat")
@@ -335,27 +429,30 @@ async def chat_endpoint(
                 request=http_request,
                 details={
                     "pending_id": transfer_info.get("pending_id"),
-                    "amount": transfer_info.get("amount"),
+                    "amount_paise": transfer_info.get("amount_paise"),
                     "recipient": transfer_info.get("recipient_username"),
                 },
             )
             expired_text = get_translated_message("transfer_expired", effective_language)
             stored_user_message = "[MPIN entered]" if expired_pin else request.message
             add_to_history(username, stored_user_message, expired_text)
-            return {
-                "response": expired_text,
-                "state": get_user_current_state(username, session),
-                "pending_transfer": False,
-                "language": effective_language,
-            }
+            return _with_speech_text(
+                {
+                    "response": expired_text,
+                    "state": get_user_current_state(username, session),
+                    "pending_transfer": False,
+                    "language": effective_language,
+                },
+                effective_language,
+            )
 
         # Check for a 4-digit MPIN BEFORE cancel words when awaiting MPIN confirmation
         if mpin_match and not transfer_info.get("pending_recipient_resolution"):
             pin_attempt = True
             entered_mpin = mpin_match.group(1)
-            tx_amount = float(transfer_info["amount"])
-            tx_required = transfer_info.get("required") or payment_auth.required_approval(session, username, tx_amount)
-            rolling_total = payment_auth.compute_face_only_rolling_total(session, username)
+            tx_amount_paise = int(transfer_info["amount_paise"])
+            tx_required = transfer_info.get("required") or payment_auth.required_approval(session, username, tx_amount_paise)
+            rolling_total_paise = payment_auth.compute_face_only_rolling_total_paise(session, username)
             attempt_start = time.perf_counter()
 
             locked, secs_remaining = is_mpin_locked(db_user)
@@ -364,7 +461,7 @@ async def chat_endpoint(
                 mins_remaining = max(1, math.ceil(secs_remaining / 60))
                 payment_auth.log_payment_approval(
                     username=username,
-                    amount=tx_amount,
+                    amount_paise=tx_amount_paise,
                     channel="voice",
                     required=tx_required,
                     method_used="mpin",
@@ -372,7 +469,7 @@ async def chat_endpoint(
                     liveness_result="n/a",
                     best_similarity=None,
                     liveness_score=None,
-                    rolling_total=rolling_total,
+                    rolling_total_paise=rolling_total_paise,
                     outcome="mpin_locked",
                     elapsed_ms=(time.perf_counter() - attempt_start) * 1000.0,
                 )
@@ -383,7 +480,7 @@ async def chat_endpoint(
                     request=http_request,
                     details={
                         "reason": "locked",
-                        "amount": tx_amount,
+                        "amount_paise": tx_amount_paise,
                         "recipient": transfer_info.get("recipient_username"),
                         "channel": "voice",
                     },
@@ -415,7 +512,7 @@ async def chat_endpoint(
                     else:
                         recipient_uname = tx_info["recipient_username"]
                         recipient_name = tx_info["recipient_name"]
-                        amount = tx_info["amount"]
+                        amount_paise = int(tx_info["amount_paise"])
                         source = tx_info["source_account"]
 
                         try:
@@ -423,7 +520,7 @@ async def chat_endpoint(
                                 session=session,
                                 sender_username=username,
                                 recipient_username=recipient_uname,
-                                amount=amount,
+                                amount_paise=amount_paise,
                                 source_account=source,
                                 channel="voice",
                                 auth_method="mpin",
@@ -431,14 +528,14 @@ async def chat_endpoint(
                             response_text = get_translated_message(
                                 "transfer_success",
                                 effective_language,
-                                amount=amount,
+                                amount=paise_to_rupees_str(amount_paise, symbol="", grouping=False),
                                 recipient_name=result["recipient_name"],
                                 source=source,
-                                new_balance=result["new_balance"],
+                                new_balance=paise_to_rupees_str(result["new_balance_paise"], symbol="", grouping=False),
                             )
                             payment_auth.log_payment_approval(
                                 username=username,
-                                amount=amount,
+                                amount_paise=amount_paise,
                                 channel="voice",
                                 required=tx_required,
                                 method_used="mpin",
@@ -446,7 +543,7 @@ async def chat_endpoint(
                                 liveness_result="n/a",
                                 best_similarity=None,
                                 liveness_score=None,
-                                rolling_total=rolling_total,
+                                rolling_total_paise=rolling_total_paise,
                                 outcome="approved",
                                 elapsed_ms=(time.perf_counter() - attempt_start) * 1000.0,
                             )
@@ -457,7 +554,7 @@ async def chat_endpoint(
                                 request=http_request,
                                 details={
                                     "method": "mpin",
-                                    "amount": amount,
+                                    "amount_paise": amount_paise,
                                     "recipient": recipient_uname,
                                     "channel": "voice",
                                     "tx_id": result.get("tx_id"),
@@ -466,7 +563,7 @@ async def chat_endpoint(
                         except TransferError as e:
                             payment_auth.log_payment_approval(
                                 username=username,
-                                amount=tx_amount,
+                                amount_paise=tx_amount_paise,
                                 channel="voice",
                                 required=tx_required,
                                 method_used="mpin",
@@ -474,7 +571,7 @@ async def chat_endpoint(
                                 liveness_result="n/a",
                                 best_similarity=None,
                                 liveness_score=None,
-                                rolling_total=rolling_total,
+                                rolling_total_paise=rolling_total_paise,
                                 outcome="transfer_error",
                                 elapsed_ms=(time.perf_counter() - attempt_start) * 1000.0,
                             )
@@ -485,7 +582,7 @@ async def chat_endpoint(
                                 request=http_request,
                                 details={
                                     "reason": _classify_transfer_error(e),
-                                    "amount": amount,
+                                    "amount_paise": amount_paise,
                                     "recipient": recipient_uname,
                                     "channel": "voice",
                                 },
@@ -495,7 +592,7 @@ async def chat_endpoint(
                             logging.exception("Unexpected error during voice transfer execution for user '%s'", username)
                             payment_auth.log_payment_approval(
                                 username=username,
-                                amount=tx_amount,
+                                amount_paise=tx_amount_paise,
                                 channel="voice",
                                 required=tx_required,
                                 method_used="mpin",
@@ -503,7 +600,7 @@ async def chat_endpoint(
                                 liveness_result="n/a",
                                 best_similarity=None,
                                 liveness_score=None,
-                                rolling_total=rolling_total,
+                                rolling_total_paise=rolling_total_paise,
                                 outcome="error",
                                 elapsed_ms=(time.perf_counter() - attempt_start) * 1000.0,
                             )
@@ -527,7 +624,7 @@ async def chat_endpoint(
                     tx_info["attempts"] = attempts
                     payment_auth.log_payment_approval(
                         username=username,
-                        amount=tx_amount,
+                        amount_paise=tx_amount_paise,
                         channel="voice",
                         required=tx_required,
                         method_used="mpin",
@@ -535,7 +632,7 @@ async def chat_endpoint(
                         liveness_result="n/a",
                         best_similarity=None,
                         liveness_score=None,
-                        rolling_total=rolling_total,
+                        rolling_total_paise=rolling_total_paise,
                         outcome="mpin_locked" if new_failures >= MPIN_MAX_FAILURES else "incorrect_mpin",
                         elapsed_ms=(time.perf_counter() - attempt_start) * 1000.0,
                     )
@@ -546,7 +643,7 @@ async def chat_endpoint(
                         request=http_request,
                         details={
                             "reason": "locked" if new_failures >= MPIN_MAX_FAILURES else "wrong_mpin",
-                            "amount": tx_amount,
+                            "amount_paise": tx_amount_paise,
                             "recipient": transfer_info.get("recipient_username"),
                             "channel": "voice",
                         },
@@ -597,7 +694,7 @@ async def chat_endpoint(
                 request=http_request,
                 details={
                     "pending_id": transfer_info.get("pending_id"),
-                    "amount": transfer_info.get("amount"),
+                    "amount_paise": transfer_info.get("amount_paise"),
                     "recipient": transfer_info.get("recipient_username"),
                 },
             )
@@ -699,17 +796,57 @@ async def chat_endpoint(
     if _contains_sensitive_pin(request.message):
         reply_text = get_translated_message("never_share_pin", effective_language)
         add_to_history(username, "[message withheld: contained a PIN]", reply_text)
-        return {
-            "response": reply_text,
-            "state": get_user_current_state(username, session),
-            "pending_transfer": False,
-            "queried_transactions": None,
-            "active_agent": None,
-            "language": effective_language,
-        }
+        return _with_speech_text(
+            {
+                "response": reply_text,
+                "state": get_user_current_state(username, session),
+                "pending_transfer": False,
+                "queried_transactions": None,
+                "active_agent": None,
+                "language": effective_language,
+            },
+            effective_language,
+        )
 
     chat_start_t0 = time.perf_counter()
     old_pending = store.get_pending_transfer(username)
+
+    fp_result = fast_path.try_handle_fast_path(session, username, request.message, effective_language)
+    if fp_result is not None:
+        pending_after = store.get_pending_transfer(username)
+        if fp_result["kind"] == "pending":
+            if old_pending is not None and pending_after and pending_after.get("pending_id") != old_pending.get("pending_id"):
+                _record_superseded_pending(username, old_pending, http_request)
+            response_text = _build_new_pending_transfer_message(pending_after, effective_language)
+            _audit_transfer_requested(username, request.message, pending_after, http_request)
+            has_pending = pending_after is not None
+        else:
+            response_text = fp_result["response_text"]
+            has_pending = store.has_pending_transfer(username)
+
+        total_ms = (time.perf_counter() - chat_start_t0) * 1000.0
+        _llm_logger.info(
+            "Chat /api/chat completed user=%s agent=%s models=[fast_path] total_latency_ms=%.1f",
+            username,
+            fp_result["active_agent"],
+            total_ms,
+        )
+        resp = _attach_pending_metadata(
+            {
+                "response": response_text,
+                "state": get_user_current_state(username, session),
+                "pending_transfer": has_pending,
+                "queried_transactions": fp_result.get("queried_transactions"),
+                "active_agent": fp_result["active_agent"],
+                "language": effective_language,
+            },
+            username,
+            session,
+            effective_language,
+        )
+        add_to_history(username, request.message, resp["response"])
+        return resp
+
     current_user_message_var.set(request.message)
     clarification_box: dict = {}
     pending_clarification_var.set(clarification_box)
@@ -728,21 +865,26 @@ async def chat_endpoint(
             }
             lang_name = lang_names.get((effective_language or "en-in").lower(), "English")
 
-            # Reset last queried transactions before generation
-            last_queried_transactions.set(None)
-
             # Build pruned message list without mutating stored chat history until the graph succeeds
             existing_history = store.get_chat_history(username)
             existing_history.append(HumanMessage(content=request.message))
             history_for_graph = prune_chat_history(existing_history)
 
-            # Invoke LangGraph multi-agent system with recursion guard
+            # Invoke LangGraph multi-agent system in threadpool (non-blocking) with recursion guard
             inputs = {
                 "messages": history_for_graph,
                 "db_user_name": db_user.name,
                 "language_name": lang_name
             }
-            result = agents_graph.invoke(inputs, config={"recursion_limit": 12})
+            result, queried_txs = await run_in_threadpool(
+                _invoke_graph_sync,
+                inputs,
+                username=username,
+                effective_language=effective_language,
+                raw_message=request.message,
+                clarification_box=clarification_box,
+                llm_calls=llm_calls,
+            )
             
             raw_content = result["messages"][-1].content
             if isinstance(raw_content, list):
@@ -804,9 +946,6 @@ async def chat_endpoint(
             # Save the updated messages list back to state store
             store.replace_chat_history(username, updated_messages)
 
-            # Retrieve the queried transactions from the tool call, if any
-            queried_txs = last_queried_transactions.get()
-
             # Expire session models to fetch updated balance state from DB tool adjustments
             session.expire_all()
             return _attach_pending_metadata(
@@ -841,7 +980,7 @@ async def chat_endpoint(
             )
         except _API_FALLBACK_EXCEPTIONS as e:
             fallback_to_simulation = True
-            logging.warning("Gemini API failure, falling back to simulation mode: %s", e)
+            logging.warning("Gemini API failure, falling back cleanly without LLM: %s", e)
             api_error_msg = ""
         except Exception:
             logging.exception("Unexpected error during chat agent execution for user %s", username)
@@ -860,6 +999,8 @@ async def chat_endpoint(
             )
 
     if not client or fallback_to_simulation:
+        if not client and not fallback_to_simulation:
+            logging.info("GEMINI_API_KEY is not configured; using offline simulation handler (configure GEMINI_API_KEY to enable Gemini LLM).")
         sim_agent = None
         sim_clarification = None
         user_msg = request.message.lower()
@@ -867,16 +1008,27 @@ async def chat_endpoint(
         
         if "send" in user_msg or "transfer" in user_msg or "भेज" in user_msg or "हस्तांतरण" in user_msg or "पाठव" in user_msg or "पैसे" in user_msg:
             found_amounts, correction_near = extract_message_amounts_and_corrections(request.message)
-            unique_amounts = []
+            unique_amounts: list[Decimal] = []
             for _amt in found_amounts:
-                if not any(math.isclose(_amt, _ex, abs_tol=1e-6) for _ex in unique_amounts):
+                if _amt not in unique_amounts:
                     unique_amounts.append(_amt)
 
-            if correction_near or len(unique_amounts) != 1 or unique_amounts[0] <= 0:
+            amount_paise: Optional[int] = None
+            invalid_amount_reason: Optional[str] = None
+            if not correction_near and len(unique_amounts) == 1:
+                try:
+                    amount_paise = to_paise(unique_amounts[0], allow_zero=False)
+                except ValueError:
+                    invalid_amount_reason = "invalid_amount"
+
+            if correction_near or len(unique_amounts) != 1 or amount_paise is None:
                 clar_reason = (
                     "correction_near_number"
                     if correction_near
-                    else ("no_amount" if not unique_amounts else "multiple_amounts")
+                    else (
+                        invalid_amount_reason
+                        or ("no_amount" if not unique_amounts else "multiple_amounts")
+                    )
                 )
                 if old_pending is not None:
                     store.delete_pending_transfer(username)
@@ -910,9 +1062,8 @@ async def chat_endpoint(
                     "language": effective_language,
                 }
                 add_to_history(username, request.message, clar_resp["response"])
-                return clar_resp
+                return _with_speech_text(clar_resp, effective_language)
 
-            amount = unique_amounts[0]
             source = "checking" if ("checking" in user_msg or "चालू" in user_msg) else "savings"
             
             # Extract recipient dynamically using phonetic transliteration and fuzzy matching
@@ -972,16 +1123,19 @@ async def chat_endpoint(
                 }
                 lang_key = (effective_language or "en-in").lower().strip()
                 err_msg = err_msgs.get(lang_key if lang_key in ["hi-in", "mr-in"] else "en-in")
-                return {
-                    "response": api_error_msg + err_msg,
-                    "state": get_user_current_state(username, session),
-                    "pending_transfer": False,
-                    "language": effective_language
-                }
+                return _with_speech_text(
+                    {
+                        "response": api_error_msg + err_msg,
+                        "state": get_user_current_state(username, session),
+                        "pending_transfer": False,
+                        "language": effective_language,
+                    },
+                    effective_language,
+                )
 
             if len(matching_users) > 1:
                 # Put in pending state with resolution flag
-                approval_info = payment_auth.evaluate_approval(session, username, amount)
+                approval_info = payment_auth.evaluate_approval(session, username, amount_paise)
                 store.set_pending_transfer(
                     username,
                     {
@@ -989,11 +1143,11 @@ async def chat_endpoint(
                         "created_at": time.time(),
                         "required": approval_info["required"],
                         "reason": approval_info["reason"],
-                        "rolling_total": approval_info["rolling_total"],
-                        "face_only_max": approval_info["face_only_max"],
-                        "face_only_cap": approval_info["face_only_cap"],
+                        "rolling_total_paise": approval_info["rolling_total_paise"],
+                        "face_only_max_paise": approval_info["face_only_max_paise"],
+                        "face_only_cap_paise": approval_info["face_only_cap_paise"],
                         "pending_recipient_resolution": True,
-                        "amount": amount,
+                        "amount_paise": amount_paise,
                         "source_account": source,
                         "possible_recipients": [{"username": u.username, "name": u.name} for u in matching_users],
                         "attempts": 0,
@@ -1014,7 +1168,7 @@ async def chat_endpoint(
                 db_recipient = matching_users[0]
                 
                 # Put in pending state
-                approval_info = payment_auth.evaluate_approval(session, username, amount)
+                approval_info = payment_auth.evaluate_approval(session, username, amount_paise)
                 store.set_pending_transfer(
                     username,
                     {
@@ -1022,12 +1176,12 @@ async def chat_endpoint(
                         "created_at": time.time(),
                         "required": approval_info["required"],
                         "reason": approval_info["reason"],
-                        "rolling_total": approval_info["rolling_total"],
-                        "face_only_max": approval_info["face_only_max"],
-                        "face_only_cap": approval_info["face_only_cap"],
+                        "rolling_total_paise": approval_info["rolling_total_paise"],
+                        "face_only_max_paise": approval_info["face_only_max_paise"],
+                        "face_only_cap_paise": approval_info["face_only_cap_paise"],
                         "recipient_username": db_recipient.username,
                         "recipient_name": db_recipient.name,
-                        "amount": amount,
+                        "amount_paise": amount_paise,
                         "source_account": source,
                         "attempts": 0,
                         "face_failures": 0,
@@ -1036,7 +1190,13 @@ async def chat_endpoint(
                     ttl_seconds=payment_auth.PENDING_TRANSFER_TTL_SECONDS,
                 )
                 
-                response_text = api_error_msg + get_simulation_message("transfer_pending", effective_language, amount=amount, recipient_name=db_recipient.name, source=source)
+                response_text = api_error_msg + get_simulation_message(
+                    "transfer_pending",
+                    effective_language,
+                    amount=paise_to_rupees_str(amount_paise, symbol="", grouping=False),
+                    recipient_name=db_recipient.name,
+                    source=source,
+                )
                 
         elif "transaction" in user_msg or "history" in user_msg or "statement" in user_msg or "लेन" in user_msg or "इतिहास" in user_msg or "व्यवहार" in user_msg:
             # Parse filters from user message for simulation fallback
@@ -1093,18 +1253,24 @@ async def chat_endpoint(
                 table = api_error_msg + f"[Simulation Mode] Here are the last {len(txs)} transactions {user_label}:\n\n| Date | Description | Category | Type | Amount |\n| :--- | :--- | :--- | :--- | :--- |\n"
                 for tx in txs:
                     sign = "+" if tx.type.lower() == "credit" else "-"
-                    table += f"| {tx.date} | {tx.description} | {tx.category} | {tx.type} | {sign}₹{tx.amount:.2f} |\n"
+                    tx_amt_paise = int(tx.amount_paise)
+                    table += f"| {tx.date} | {tx.description} | {tx.category} | {tx.type} | {sign}{paise_to_rupees_str(tx_amt_paise, grouping=False)} |\n"
                     queried_txs.append({
                         "id": tx.id,
                         "date": tx.date,
                         "type": tx.type,
-                        "amount": tx.amount,
+                        "amount": paise_to_rupees_decimal(tx_amt_paise),
                         "description": tx.description,
                         "category": tx.category
                     })
                 response_text = table
         elif any(w in user_msg for w in ["my balance", "check balance", "account balance", "balance", "bal", "बैलेंस", "शिल्लक", "शेष"]) and not any(w in user_msg for w in ["minimum", "mab", "aqb", "rate", "rates", "interest", "slab", "penalty", "charge", "किमान", "न्यूनतम", "दर", "ब्याज", "व्याज", "दंड", "शुल्क"]):
-            response_text = api_error_msg + get_simulation_message("balance_details", effective_language, savings_balance=db_user.savings_balance, checking_balance=db_user.checking_balance)
+            response_text = api_error_msg + get_simulation_message(
+                "balance_details",
+                effective_language,
+                savings_balance=paise_to_rupees_str(int(db_user.savings_balance_paise), symbol="", grouping=False),
+                checking_balance=paise_to_rupees_str(int(db_user.checking_balance_paise), symbol="", grouping=False),
+            )
             sim_agent = "Simulation (Account Specialist)"
         elif any(w in user_msg for w in ["my fd", "my fixed deposit", "check fd", "fd status", "fd mature", "maturity", "existing fd", "active fd", "मेरी एफडी", "माझी मुदत ठेव", "माझी एफडी"]) and not any(w in user_msg for w in ["rate", "rates", "interest", "open", "new", "slab", "slabs", "bonus", "senior", "rules", "दर", "ब्याज", "व्याज", "नवीन", "नया", "सूट"]):
             fds = session.exec(select(FixedDepositTable).where(FixedDepositTable.username == username)).all()
@@ -1116,10 +1282,16 @@ async def chat_endpoint(
             sim_agent = "Simulation (Fixed Deposit Specialist)"
         else:
             # 100% Offline PostgreSQL RAG Retrieval for Support Queries & Policy Inquiries
-            from rag_service import search_knowledge_base
+            from rag_service import format_policy_date_note, search_knowledge_base
             rag_result = search_knowledge_base(request.message, effective_language)
             if rag_result.get("found"):
-                response_text = api_error_msg + rag_result["answer"]
+                chunks = rag_result.get("chunks") or []
+                if chunks:
+                    joined_text = " ".join(str(c.get("text") or "").strip() for c in chunks)
+                    date_note = format_policy_date_note(rag_result.get("last_updated"))
+                    response_text = api_error_msg + f"{joined_text} {date_note}".strip()
+                else:
+                    response_text = api_error_msg + rag_result["answer"]
                 sim_agent = "Simulation (Support Specialist)"
             elif any(w in user_msg for w in ["fd", "fixed deposit", "मुदत", "सावधि"]):
                 # Fallback to user's FD records only if RAG found nothing relevant
@@ -1131,7 +1303,10 @@ async def chat_endpoint(
                     response_text = api_error_msg + get_simulation_message("no_fds", effective_language)
                 sim_agent = "Simulation (Fixed Deposit Specialist)"
             else:
-                response_text = api_error_msg + get_simulation_message("default_welcome", effective_language, name=db_user.name)
+                if fallback_to_simulation:
+                    response_text = get_translated_message("llm_unavailable", effective_language)
+                else:
+                    response_text = api_error_msg + get_simulation_message("default_welcome", effective_language, name=db_user.name)
                 sim_agent = "Simulation (Support Specialist)"
             
         is_tx_query = "transaction" in user_msg or "history" in user_msg or "statement" in user_msg or "लेन" in user_msg or "इतिहास" in user_msg or "व्यवहार" in user_msg
@@ -1220,7 +1395,7 @@ async def approve_pending_transfer_with_face(
             request=http_request,
             details={
                 "pending_id": tx_info.get("pending_id"),
-                "amount": tx_info.get("amount"),
+                "amount_paise": tx_info.get("amount_paise"),
                 "recipient": tx_info.get("recipient_username"),
             },
         )
@@ -1229,20 +1404,20 @@ async def approve_pending_transfer_with_face(
     if not request.confirmed:
         raise HTTPException(status_code=400, detail="Confirmation required.")
 
-    amount = float(tx_info["amount"])
+    amount_paise = int(tx_info["amount_paise"])
     source = tx_info["source_account"]
     recipient_uname = tx_info["recipient_username"]
     lang = tx_info.get("language") or "en-in"
 
-    rolling_total = payment_auth.compute_face_only_rolling_total(session, username)
-    required = payment_auth.required_approval(session, username, amount)
+    rolling_total_paise = payment_auth.compute_face_only_rolling_total_paise(session, username)
+    required = payment_auth.required_approval(session, username, amount_paise)
     method_used = required
 
     if required == "face+mpin":
         if not request.mpin or not request.mpin.strip():
             payment_auth.log_payment_approval(
                 username=username,
-                amount=amount,
+                amount_paise=amount_paise,
                 channel="voice",
                 required=required,
                 method_used=method_used,
@@ -1250,7 +1425,7 @@ async def approve_pending_transfer_with_face(
                 liveness_result="skipped",
                 best_similarity=None,
                 liveness_score=None,
-                rolling_total=rolling_total,
+                rolling_total_paise=rolling_total_paise,
                 outcome="mpin_missing",
                 elapsed_ms=(time.perf_counter() - start_time) * 1000.0,
             )
@@ -1259,7 +1434,7 @@ async def approve_pending_transfer_with_face(
                 username=username,
                 channel="voice",
                 request=http_request,
-                details={"reason": "wrong_mpin", "amount": amount, "recipient": recipient_uname, "channel": "voice"},
+                details={"reason": "wrong_mpin", "amount_paise": amount_paise, "recipient": recipient_uname, "channel": "voice"},
             )
             raise HTTPException(status_code=400, detail="MPIN required for this transfer.")
 
@@ -1268,7 +1443,7 @@ async def approve_pending_transfer_with_face(
             mins_mpin = max(1, math.ceil(secs_mpin / 60))
             payment_auth.log_payment_approval(
                 username=username,
-                amount=amount,
+                amount_paise=amount_paise,
                 channel="voice",
                 required=required,
                 method_used=method_used,
@@ -1276,7 +1451,7 @@ async def approve_pending_transfer_with_face(
                 liveness_result="skipped",
                 best_similarity=None,
                 liveness_score=None,
-                rolling_total=rolling_total,
+                rolling_total_paise=rolling_total_paise,
                 outcome="mpin_locked",
                 elapsed_ms=(time.perf_counter() - start_time) * 1000.0,
             )
@@ -1285,7 +1460,7 @@ async def approve_pending_transfer_with_face(
                 username=username,
                 channel="voice",
                 request=http_request,
-                details={"reason": "locked", "amount": amount, "recipient": recipient_uname, "channel": "voice"},
+                details={"reason": "locked", "amount_paise": amount_paise, "recipient": recipient_uname, "channel": "voice"},
             )
             raise HTTPException(
                 status_code=423,
@@ -1297,11 +1472,11 @@ async def approve_pending_transfer_with_face(
             session,
             user,
             request.frames,
-            amount=amount,
+            amount_paise=amount_paise,
             channel="voice",
             required=required,
             method_used=method_used,
-            rolling_total=rolling_total,
+            rolling_total_paise=rolling_total_paise,
             start_time=start_time,
             pending_info=tx_info,
         )
@@ -1318,7 +1493,7 @@ async def approve_pending_transfer_with_face(
             request=http_request,
             details={
                 "reason": reason_map.get(pfe.code, "face_not_recognised"),
-                "amount": amount,
+                "amount_paise": amount_paise,
                 "recipient": recipient_uname,
                 "channel": "voice",
             },
@@ -1332,7 +1507,7 @@ async def approve_pending_transfer_with_face(
             request=http_request,
             details={
                 "reason": "locked" if exc.status_code == 423 else "face_not_recognised",
-                "amount": amount,
+                "amount_paise": amount_paise,
                 "recipient": recipient_uname,
                 "channel": "voice",
             },
@@ -1354,7 +1529,7 @@ async def approve_pending_transfer_with_face(
         except HTTPException as exc:
             payment_auth.log_payment_approval(
                 username=username,
-                amount=amount,
+                amount_paise=amount_paise,
                 channel="voice",
                 required=required,
                 method_used=method_used,
@@ -1362,7 +1537,7 @@ async def approve_pending_transfer_with_face(
                 liveness_result=liveness_result,
                 best_similarity=face_res.best_similarity,
                 liveness_score=face_res.liveness_score,
-                rolling_total=rolling_total,
+                rolling_total_paise=rolling_total_paise,
                 outcome="mpin_locked" if exc.status_code == 423 else "incorrect_mpin",
                 elapsed_ms=(time.perf_counter() - start_time) * 1000.0,
             )
@@ -1373,7 +1548,7 @@ async def approve_pending_transfer_with_face(
                 request=http_request,
                 details={
                     "reason": "locked" if exc.status_code == 423 else "wrong_mpin",
-                    "amount": amount,
+                    "amount_paise": amount_paise,
                     "recipient": recipient_uname,
                     "channel": "voice",
                 },
@@ -1391,7 +1566,7 @@ async def approve_pending_transfer_with_face(
             session=session,
             sender_username=username,
             recipient_username=recipient_uname,
-            amount=amount,
+            amount_paise=amount_paise,
             source_account=source,
             channel="voice",
             auth_method=auth_method,
@@ -1399,7 +1574,7 @@ async def approve_pending_transfer_with_face(
     except TransferError as e:
         payment_auth.log_payment_approval(
             username=username,
-            amount=amount,
+            amount_paise=amount_paise,
             channel="voice",
             required=required,
             method_used=method_used,
@@ -1407,7 +1582,7 @@ async def approve_pending_transfer_with_face(
             liveness_result=liveness_result,
             best_similarity=face_res.best_similarity,
             liveness_score=face_res.liveness_score,
-            rolling_total=rolling_total,
+            rolling_total_paise=rolling_total_paise,
             outcome="transfer_error",
             elapsed_ms=(time.perf_counter() - start_time) * 1000.0,
         )
@@ -1418,7 +1593,7 @@ async def approve_pending_transfer_with_face(
             request=http_request,
             details={
                 "reason": _classify_transfer_error(e),
-                "amount": amount,
+                "amount_paise": amount_paise,
                 "recipient": recipient_uname,
                 "channel": "voice",
             },
@@ -1428,16 +1603,16 @@ async def approve_pending_transfer_with_face(
     response_text = get_translated_message(
         "transfer_success",
         lang,
-        amount=amount,
+        amount=paise_to_rupees_str(amount_paise, symbol="", grouping=False),
         recipient_name=result["recipient_name"],
         source=source,
-        new_balance=result["new_balance"],
+        new_balance=paise_to_rupees_str(result["new_balance_paise"], symbol="", grouping=False),
     )
     store.append_chat_messages(username, AIMessage(content=response_text))
 
     payment_auth.log_payment_approval(
         username=username,
-        amount=amount,
+        amount_paise=amount_paise,
         channel="voice",
         required=required,
         method_used=method_used,
@@ -1445,7 +1620,7 @@ async def approve_pending_transfer_with_face(
         liveness_result=liveness_result,
         best_similarity=face_res.best_similarity,
         liveness_score=face_res.liveness_score,
-        rolling_total=rolling_total,
+        rolling_total_paise=rolling_total_paise,
         outcome="approved",
         elapsed_ms=(time.perf_counter() - start_time) * 1000.0,
     )
@@ -1456,7 +1631,7 @@ async def approve_pending_transfer_with_face(
         request=http_request,
         details={
             "method": auth_method,
-            "amount": amount,
+            "amount_paise": amount_paise,
             "recipient": recipient_uname,
             "channel": "voice",
             "tx_id": result.get("tx_id"),
@@ -1497,7 +1672,7 @@ async def cancel_pending_transfer_endpoint(
         request=http_request,
         details={
             "pending_id": tx_info.get("pending_id"),
-            "amount": tx_info.get("amount"),
+            "amount_paise": tx_info.get("amount_paise"),
             "recipient": tx_info.get("recipient_username"),
         },
     )

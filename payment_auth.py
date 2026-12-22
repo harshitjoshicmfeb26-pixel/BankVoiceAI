@@ -10,30 +10,27 @@ from sqlmodel import Session, select
 
 import face_verification
 from models import TransactionTable, UserTable
+from money import paise_to_rupees_str, to_paise
 from state_store import get_state_store
 from utils import FACE_MAX_FAILURES, is_face_locked, register_face_failure
 
 _logger = logging.getLogger("bankvoiceai.payment_auth")
 
-DEFAULT_FACE_ONLY_MAX_PER_TX = 5000.0
-DEFAULT_FACE_ONLY_ROLLING_CAP = 10000.0
+DEFAULT_FACE_ONLY_MAX_PER_TX_PAISE = 500_000     # ₹5,000.00
+DEFAULT_FACE_ONLY_ROLLING_CAP_PAISE = 1_000_000  # ₹10,000.00
 DEFAULT_PENDING_TRANSFER_TTL_SECONDS = 180
 DEFAULT_PENDING_FACE_MAX_FAILURES = 3
 
 
-def _load_positive_float_env(env_name: str, default_value: float) -> float:
+def _load_positive_paise_env(env_name: str, default_paise: int) -> int:
+    """Parse rupee env override via money.to_paise and reject invalid values with a clear error."""
     raw = os.getenv(env_name)
     if raw is None or not raw.strip():
-        return default_value
+        return default_paise
     try:
-        value = float(raw)
-    except ValueError:
-        _logger.warning("Invalid %s=%r; falling back to %.2f", env_name, raw, default_value)
-        return default_value
-    if not math.isfinite(value) or value <= 0.0:
-        _logger.warning("Out-of-range %s=%r (must be > 0); falling back to %.2f", env_name, raw, default_value)
-        return default_value
-    return value
+        return to_paise(raw)
+    except ValueError as exc:
+        raise ValueError(f"Invalid {env_name}={raw!r} (expected positive rupees with <= 2 decimals): {exc}") from exc
 
 
 def _load_positive_int_env(env_name: str, default_value: int) -> int:
@@ -51,8 +48,14 @@ def _load_positive_int_env(env_name: str, default_value: int) -> int:
     return value
 
 
-FACE_ONLY_MAX_PER_TX = _load_positive_float_env("FACE_ONLY_MAX_PER_TX", DEFAULT_FACE_ONLY_MAX_PER_TX)
-FACE_ONLY_ROLLING_CAP = _load_positive_float_env("FACE_ONLY_ROLLING_CAP", DEFAULT_FACE_ONLY_ROLLING_CAP)
+FACE_ONLY_MAX_PER_TX_PAISE = _load_positive_paise_env(
+    "FACE_ONLY_MAX_PER_TX",
+    DEFAULT_FACE_ONLY_MAX_PER_TX_PAISE,
+)
+FACE_ONLY_ROLLING_CAP_PAISE = _load_positive_paise_env(
+    "FACE_ONLY_ROLLING_CAP",
+    DEFAULT_FACE_ONLY_ROLLING_CAP_PAISE,
+)
 PENDING_TRANSFER_TTL_SECONDS = _load_positive_int_env(
     "PENDING_TRANSFER_TTL_SECONDS",
     DEFAULT_PENDING_TRANSFER_TTL_SECONDS,
@@ -75,15 +78,19 @@ class PaymentFaceError(Exception):
         super().__init__(detail)
 
 
-def compute_face_only_rolling_total(session: Session, username: str, now: Optional[datetime.datetime] = None) -> float:
+def compute_face_only_rolling_total_paise(
+    session: Session,
+    username: str,
+    now: Optional[datetime.datetime] = None,
+) -> int:
     """
-    Sums face-only approved debit transfers in the last 24 hours, counted only
-    since the user's most recent MPIN-approved transfer ('mpin' or 'face+mpin').
+    Sums face-only approved debit transfers (in integer paise) in the last 24 hours,
+    counted only since the user's most recent MPIN-approved transfer ('mpin' or 'face+mpin').
     TransactionTable.date stores local '%Y-%m-%d %H:%M' strings.
     """
     username_clean = (username or "").lower().strip()
     if not username_clean:
-        return 0.0
+        return 0
 
     current_dt = now or datetime.datetime.now()
     cutoff_str = (current_dt - datetime.timedelta(hours=24)).strftime("%Y-%m-%d %H:%M")
@@ -98,47 +105,50 @@ def compute_face_only_rolling_total(session: Session, username: str, now: Option
         .order_by(TransactionTable.date.desc(), TransactionTable.id.desc())
     ).all()
 
-    rolling_total = 0.0
+    rolling_total_paise = 0
     for tx in recent_debits:
         method = (tx.auth_method or "").lower().strip()
         if method in _MPIN_AUTH_METHODS:
             break
         if method == "face":
-            rolling_total += float(tx.amount)
+            rolling_total_paise += int(tx.amount_paise)
 
-    return rolling_total
+    return rolling_total_paise
 
 
 def get_face_only_rolling_status(session: Session, username: str) -> dict:
-    """Returns current 24h face-only rolling total, per-tx max, cap, and remaining allowance."""
-    rolling_total = compute_face_only_rolling_total(session, username)
-    face_only_max = float(FACE_ONLY_MAX_PER_TX)
-    face_only_cap = float(FACE_ONLY_ROLLING_CAP)
-    remaining = round(max(0.0, face_only_cap - rolling_total), 2)
+    """Returns current 24h face-only rolling total, per-tx max, cap, and remaining allowance in paise."""
+    rolling_total_paise = compute_face_only_rolling_total_paise(session, username)
+    face_only_max_paise = int(FACE_ONLY_MAX_PER_TX_PAISE)
+    face_only_cap_paise = int(FACE_ONLY_ROLLING_CAP_PAISE)
+    remaining_paise = max(0, face_only_cap_paise - rolling_total_paise)
     return {
-        "rolling_total": round(rolling_total, 2),
-        "face_only_max": face_only_max,
-        "face_only_cap": face_only_cap,
-        "face_only_remaining": remaining,
+        "rolling_total_paise": rolling_total_paise,
+        "face_only_max_paise": face_only_max_paise,
+        "face_only_cap_paise": face_only_cap_paise,
+        "face_only_remaining_paise": remaining_paise,
     }
 
 
-def evaluate_approval(session: Session, username: str, amount: float) -> dict:
+def evaluate_approval(session: Session, username: str, amount_paise: int) -> dict:
     """
-    Evaluates approval requirements for a transfer:
+    Evaluates approval requirements for a transfer (amount_paise in integer paise):
       - required: 'face' or 'face+mpin'
       - reason: None | 'over_per_tx' | 'over_rolling_cap'
-      - rolling_total, face_only_max, face_only_cap, face_only_remaining
+      - rolling_total_paise, face_only_max_paise, face_only_cap_paise, face_only_remaining_paise
     """
-    rolling_total = compute_face_only_rolling_total(session, username)
-    face_only_max = float(FACE_ONLY_MAX_PER_TX)
-    face_only_cap = float(FACE_ONLY_ROLLING_CAP)
-    remaining = round(max(0.0, face_only_cap - rolling_total), 2)
+    if not isinstance(amount_paise, int) or isinstance(amount_paise, bool):
+        raise TypeError(f"amount_paise must be int, got {type(amount_paise).__name__}")
 
-    if float(amount) > face_only_max:
+    rolling_total_paise = compute_face_only_rolling_total_paise(session, username)
+    face_only_max_paise = int(FACE_ONLY_MAX_PER_TX_PAISE)
+    face_only_cap_paise = int(FACE_ONLY_ROLLING_CAP_PAISE)
+    remaining_paise = max(0, face_only_cap_paise - rolling_total_paise)
+
+    if amount_paise > face_only_max_paise:
         required = "face+mpin"
         reason = "over_per_tx"
-    elif rolling_total + float(amount) > face_only_cap:
+    elif rolling_total_paise + amount_paise > face_only_cap_paise:
         required = "face+mpin"
         reason = "over_rolling_cap"
     else:
@@ -148,25 +158,25 @@ def evaluate_approval(session: Session, username: str, amount: float) -> dict:
     return {
         "required": required,
         "reason": reason,
-        "rolling_total": round(rolling_total, 2),
-        "face_only_max": face_only_max,
-        "face_only_cap": face_only_cap,
-        "face_only_remaining": remaining,
+        "rolling_total_paise": rolling_total_paise,
+        "face_only_max_paise": face_only_max_paise,
+        "face_only_cap_paise": face_only_cap_paise,
+        "face_only_remaining_paise": remaining_paise,
     }
 
 
-def required_approval(session: Session, username: str, amount: float) -> str:
+def required_approval(session: Session, username: str, amount_paise: int) -> str:
     """
-    Returns 'face' when amount <= FACE_ONLY_MAX_PER_TX and rolling_total + amount <= FACE_ONLY_ROLLING_CAP;
-    otherwise returns 'face+mpin'.
+    Returns 'face' when amount_paise <= FACE_ONLY_MAX_PER_TX_PAISE and
+    rolling_total_paise + amount_paise <= FACE_ONLY_ROLLING_CAP_PAISE; otherwise 'face+mpin'.
     """
-    return evaluate_approval(session, username, amount)["required"]
+    return evaluate_approval(session, username, amount_paise)["required"]
 
 
 def log_payment_approval(
     *,
     username: str,
-    amount: float,
+    amount_paise: int,
     channel: str,
     required: str,
     method_used: str,
@@ -174,17 +184,18 @@ def log_payment_approval(
     liveness_result: str,
     best_similarity: Optional[float],
     liveness_score: Optional[float],
-    rolling_total: float,
+    rolling_total_paise: int,
     outcome: str,
     elapsed_ms: float,
 ) -> None:
     """Logs one sanitized server-side line per payment approval attempt (never logs secrets or vectors)."""
     _logger.info(
-        "Payment approval user='%s' amount=%.2f channel=%s required=%s method=%s "
-        "identity=%s liveness=%s best_similarity=%s liveness_score=%s rolling_total=%.2f "
+        "Payment approval user='%s' amount=%s amount_paise=%d channel=%s required=%s method=%s "
+        "identity=%s liveness=%s best_similarity=%s liveness_score=%s rolling_total=%s "
         "outcome=%s elapsed_ms=%.1f",
         username,
-        float(amount),
+        paise_to_rupees_str(int(amount_paise), symbol="", grouping=False),
+        int(amount_paise),
         channel,
         required,
         method_used,
@@ -192,7 +203,7 @@ def log_payment_approval(
         liveness_result,
         f"{best_similarity:.4f}" if best_similarity is not None else "n/a",
         f"{liveness_score:.3f}" if liveness_score is not None else "n/a",
-        float(rolling_total),
+        paise_to_rupees_str(int(rolling_total_paise), symbol="", grouping=False),
         outcome,
         float(elapsed_ms),
     )
@@ -211,11 +222,11 @@ async def verify_payment_face_frames(
     user: UserTable,
     frames: list[str],
     *,
-    amount: float,
+    amount_paise: int,
     channel: str,
     required: str,
     method_used: str,
-    rolling_total: float,
+    rolling_total_paise: int,
     start_time: float,
     pending_info: Optional[dict] = None,
 ):
@@ -228,7 +239,7 @@ async def verify_payment_face_frames(
     if locked:
         log_payment_approval(
             username=username,
-            amount=amount,
+            amount_paise=amount_paise,
             channel=channel,
             required=required,
             method_used=method_used,
@@ -236,7 +247,7 @@ async def verify_payment_face_frames(
             liveness_result="skipped",
             best_similarity=None,
             liveness_score=None,
-            rolling_total=rolling_total,
+            rolling_total_paise=rolling_total_paise,
             outcome="face_locked",
             elapsed_ms=(time.perf_counter() - start_time) * 1000.0,
         )
@@ -247,7 +258,7 @@ async def verify_payment_face_frames(
     def _log_fail(id_res: str, live_res: str, outcome: str) -> None:
         log_payment_approval(
             username=username,
-            amount=amount,
+            amount_paise=amount_paise,
             channel=channel,
             required=required,
             method_used=method_used,
@@ -255,7 +266,7 @@ async def verify_payment_face_frames(
             liveness_result=live_res,
             best_similarity=res.best_similarity,
             liveness_score=res.liveness_score,
-            rolling_total=rolling_total,
+            rolling_total_paise=rolling_total_paise,
             outcome=outcome,
             elapsed_ms=(time.perf_counter() - start_time) * 1000.0,
         )

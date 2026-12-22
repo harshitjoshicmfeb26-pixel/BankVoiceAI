@@ -75,8 +75,8 @@ def test_mpin_precedes_cancel_when_both_present(client):
     with Session(engine) as session:
         alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
         bob = session.exec(select(UserTable).where(UserTable.username == "bob")).first()
-        assert alice.savings_balance == pytest.approx(5320.50)
-        assert bob.savings_balance == pytest.approx(3300.00)
+        assert alice.savings_balance_paise == 532050
+        assert bob.savings_balance_paise == 330000
 
     history_contents = [str(m.content) for m in get_state_store().get_chat_history("alice")]
     assert "[MPIN entered]" in history_contents
@@ -104,14 +104,15 @@ def test_spoken_digits_hindi_devanagari_and_english_confirm_transfer(client, spo
     with Session(engine) as session:
         alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
         bob = session.exec(select(UserTable).where(UserTable.username == "bob")).first()
-        assert alice.savings_balance == pytest.approx(5320.50)
-        assert bob.savings_balance == pytest.approx(3300.00)
+        assert alice.savings_balance_paise == 532050
+        assert bob.savings_balance_paise == 330000
 
     history_contents = [str(m.content) for m in get_state_store().get_chat_history("alice")]
     assert "[MPIN entered]" in history_contents
 
 
-def test_simulation_mode_send_money_creates_pending_transfer_without_crash(client):
+def test_simulation_mode_send_money_creates_pending_transfer_without_crash(client, monkeypatch):
+    monkeypatch.setattr(chat_router.fast_path, "try_handle_fast_path", lambda *_a, **_kw: None)
     token = _login_alice(client)
 
     resp = client.post(
@@ -126,7 +127,7 @@ def test_simulation_mode_send_money_creates_pending_transfer_without_crash(clien
     pending = get_state_store().get_pending_transfer("alice")
     assert pending is not None
     assert pending["recipient_username"] == "bob"
-    assert pending["amount"] == pytest.approx(100.0)
+    assert pending["amount_paise"] == 10000
 
 
 def test_graph_recursion_error_returns_polite_reply_with_clean_history(client, monkeypatch):
@@ -138,6 +139,7 @@ def test_graph_recursion_error_returns_polite_reply_with_clean_history(client, m
         raise GraphRecursionError("Recursion limit reached")
 
     monkeypatch.setattr(chat_router, "client", object())
+    monkeypatch.setattr(chat_router.fast_path, "try_handle_fast_path", lambda *_a, **_kw: None)
     monkeypatch.setattr(chat_router.agents_graph, "invoke", fake_invoke)
 
     resp = client.post(
@@ -158,8 +160,8 @@ def test_graph_recursion_error_returns_polite_reply_with_clean_history(client, m
     with Session(engine) as session:
         alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
         bob = session.exec(select(UserTable).where(UserTable.username == "bob")).first()
-        assert alice.savings_balance == pytest.approx(5420.50)
-        assert bob.savings_balance == pytest.approx(3200.00)
+        assert alice.savings_balance_paise == 542050
+        assert bob.savings_balance_paise == 320000
 
 
 def test_unexpected_value_error_does_not_fallback_to_simulation_and_logs(client, monkeypatch, caplog):
@@ -169,6 +171,7 @@ def test_unexpected_value_error_does_not_fallback_to_simulation_and_logs(client,
         raise ValueError("internal secret bug")
 
     monkeypatch.setattr(chat_router, "client", object())
+    monkeypatch.setattr(chat_router.fast_path, "try_handle_fast_path", lambda *_a, **_kw: None)
     monkeypatch.setattr(chat_router.agents_graph, "invoke", fake_invoke)
 
     with caplog.at_level(logging.ERROR):
@@ -194,6 +197,7 @@ def test_api_timeout_falls_back_to_simulation_mode(client, monkeypatch):
         raise httpx.ReadTimeout("timed out")
 
     monkeypatch.setattr(chat_router, "client", object())
+    monkeypatch.setattr(chat_router.fast_path, "try_handle_fast_path", lambda *_a, **_kw: None)
     monkeypatch.setattr(chat_router.agents_graph, "invoke", fake_invoke)
 
     resp = client.post(

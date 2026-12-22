@@ -46,6 +46,14 @@ def _redact_redis_url(raw_url: str) -> str:
     return "<redacted>"
 
 
+def _is_valid_pending_payload(data: object) -> bool:
+    """Validate that a pending transfer stores exact integer paise (legacy float entries are rejected)."""
+    if not isinstance(data, dict):
+        return False
+    amt = data.get("amount_paise")
+    return isinstance(amt, int) and not isinstance(amt, bool) and amt > 0
+
+
 def _default_pending_ttl() -> int:
     raw = os.getenv("PENDING_TRANSFER_TTL_SECONDS", "").strip()
     if raw:
@@ -187,6 +195,9 @@ class InMemoryStateStore(StateStore):
             entry = self._pending.get(uname)
             if entry is None:
                 return None
+            if not _is_valid_pending_payload(entry[0]):
+                del self._pending[uname]
+                return None
             return copy.deepcopy(entry[0])
 
     def set_pending_transfer(
@@ -224,6 +235,9 @@ class InMemoryStateStore(StateStore):
             if entry is None:
                 return None
             data = entry[0]
+            if not _is_valid_pending_payload(data):
+                del self._pending[uname]
+                return None
             if pending_id is not None and data.get("pending_id") != pending_id:
                 return None
             del self._pending[uname]
@@ -402,10 +416,15 @@ class RedisStateStore(StateStore):
         return f"{self.key_prefix}voice_attempts:{_normalize_username(username)}"
 
     def get_pending_transfer(self, username: str) -> Optional[dict]:
-        raw = self.client.get(self._pending_key(username))
+        key = self._pending_key(username)
+        raw = self.client.get(key)
         if not raw:
             return None
-        return json.loads(raw)
+        data = json.loads(raw)
+        if not _is_valid_pending_payload(data):
+            self.client.delete(key)
+            return None
+        return data
 
     def set_pending_transfer(
         self,
@@ -437,6 +456,11 @@ class RedisStateStore(StateStore):
                     if not raw:
                         return None
                     data = json.loads(raw)
+                    if not _is_valid_pending_payload(data):
+                        pipe.multi()
+                        pipe.delete(key)
+                        pipe.execute()
+                        return None
                     if pending_id is not None and data.get("pending_id") != pending_id:
                         return None
                     pipe.multi()

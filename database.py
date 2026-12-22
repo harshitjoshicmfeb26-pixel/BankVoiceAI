@@ -143,6 +143,12 @@ def init_db():
             with engine.connect() as conn:
                 conn.execute(text("ALTER TABLE transaction ADD COLUMN auth_method VARCHAR(32) DEFAULT NULL"))
                 conn.commit()
+
+        kb_columns = [col['name'] for col in inspector.get_columns('bank_knowledge_chunk')]
+        if 'last_updated' not in kb_columns:
+            with engine.connect() as conn:
+                conn.execute(text("ALTER TABLE bank_knowledge_chunk ADD COLUMN last_updated VARCHAR(32) DEFAULT NULL"))
+                conn.commit()
                 
         # Synchronize PostgreSQL auto-increment sequence for transactions and create append-only audit_event table
         if engine.dialect.name == "postgresql":
@@ -214,15 +220,17 @@ def init_db():
         # Check if database has any seeded users
         user_check = session.exec(select(UserTable)).first()
         if not user_check:
-            # Seed 5 Dummy Users
+            from money import to_paise
+
+            # Seed 5 Dummy Users (rupee seed constants converted cleanly to integer paise)
             alice = UserTable(
                 username="alice",
                 password=hash_credential("password123"),
                 name="Alice Smith",
                 voice_passphrase="my voice is my secure password",
                 mpin=hash_credential("1111"),
-                savings_balance=5420.50,
-                checking_balance=1250.75,
+                savings_balance_paise=to_paise("5420.50", allow_zero=True),
+                checking_balance_paise=to_paise("1250.75", allow_zero=True),
                 security_question="What is your favorite pet's name?",
                 security_answer=hash_credential("Spot")
             )
@@ -232,8 +240,8 @@ def init_db():
                 name="Bob Jones",
                 voice_passphrase="access code red",
                 mpin=hash_credential("2222"),
-                savings_balance=3200.00,
-                checking_balance=850.00,
+                savings_balance_paise=to_paise("3200.00", allow_zero=True),
+                checking_balance_paise=to_paise("850.00", allow_zero=True),
                 security_question="In which city were you born?",
                 security_answer=hash_credential("New York")
             )
@@ -243,8 +251,8 @@ def init_db():
                 name="Charlie Brown",
                 voice_passphrase="let me into my account",
                 mpin=hash_credential("3333"),
-                savings_balance=1500.00,
-                checking_balance=400.00,
+                savings_balance_paise=to_paise("1500.00", allow_zero=True),
+                checking_balance_paise=to_paise("400.00", allow_zero=True),
                 security_question="What is your favorite book?",
                 security_answer=hash_credential("Harry Potter")
             )
@@ -254,8 +262,8 @@ def init_db():
                 name="David Miller",
                 voice_passphrase="shield walls up",
                 mpin=hash_credential("4444"),
-                savings_balance=8900.00,
-                checking_balance=3100.00,
+                savings_balance_paise=to_paise("8900.00", allow_zero=True),
+                checking_balance_paise=to_paise("3100.00", allow_zero=True),
                 security_question="What was the name of your first school?",
                 security_answer=hash_credential("Lincoln")
             )
@@ -265,8 +273,8 @@ def init_db():
                 name="Emma Watson",
                 voice_passphrase="open the nidhivani vault",
                 mpin=hash_credential("5555"),
-                savings_balance=12400.00,
-                checking_balance=4500.00,
+                savings_balance_paise=to_paise("12400.00", allow_zero=True),
+                checking_balance_paise=to_paise("4500.00", allow_zero=True),
                 security_question="What is your mother's maiden name?",
                 security_answer=hash_credential("Smith")
             )
@@ -276,22 +284,22 @@ def init_db():
             
             # Seed Transactions
             now = datetime.datetime.now()
-            tx1 = TransactionTable(username="alice", date=(now - datetime.timedelta(days=1)).strftime("%Y-%m-%d %H:%M"), type="Debit", amount=12.50, description="Starbucks Coffee", category="Food/Drinks")
-            tx2 = TransactionTable(username="alice", date=(now - datetime.timedelta(days=2)).strftime("%Y-%m-%d %H:%M"), type="Credit", amount=2500.00, description="Monthly Salary", category="Income")
-            tx3 = TransactionTable(username="alice", date=(now - datetime.timedelta(days=3)).strftime("%Y-%m-%d %H:%M"), type="Debit", amount=85.20, description="Shell Gas Station", category="Transport")
+            tx1 = TransactionTable(username="alice", date=(now - datetime.timedelta(days=1)).strftime("%Y-%m-%d %H:%M"), type="Debit", amount_paise=to_paise("12.50"), description="Starbucks Coffee", category="Food/Drinks")
+            tx2 = TransactionTable(username="alice", date=(now - datetime.timedelta(days=2)).strftime("%Y-%m-%d %H:%M"), type="Credit", amount_paise=to_paise("2500.00"), description="Monthly Salary", category="Income")
+            tx3 = TransactionTable(username="alice", date=(now - datetime.timedelta(days=3)).strftime("%Y-%m-%d %H:%M"), type="Debit", amount_paise=to_paise("85.20"), description="Shell Gas Station", category="Transport")
             
-            tx4 = TransactionTable(username="bob", date=(now - datetime.timedelta(days=1)).strftime("%Y-%m-%d %H:%M"), type="Debit", amount=45.00, description="Trader Joe's", category="Groceries")
-            tx5 = TransactionTable(username="charlie", date=(now - datetime.timedelta(days=2)).strftime("%Y-%m-%d %H:%M"), type="Credit", amount=150.00, description="Refund from Amazon", category="Shopping")
-            tx6 = TransactionTable(username="david", date=(now - datetime.timedelta(days=4)).strftime("%Y-%m-%d %H:%M"), type="Debit", amount=120.00, description="Gym Membership", category="Health")
-            tx7 = TransactionTable(username="emma", date=(now - datetime.timedelta(days=3)).strftime("%Y-%m-%d %H:%M"), type="Credit", amount=4500.00, description="Dividend Payout", category="Investments")
+            tx4 = TransactionTable(username="bob", date=(now - datetime.timedelta(days=1)).strftime("%Y-%m-%d %H:%M"), type="Debit", amount_paise=to_paise("45.00"), description="Trader Joe's", category="Groceries")
+            tx5 = TransactionTable(username="charlie", date=(now - datetime.timedelta(days=2)).strftime("%Y-%m-%d %H:%M"), type="Credit", amount_paise=to_paise("150.00"), description="Refund from Amazon", category="Shopping")
+            tx6 = TransactionTable(username="david", date=(now - datetime.timedelta(days=4)).strftime("%Y-%m-%d %H:%M"), type="Debit", amount_paise=to_paise("120.00"), description="Gym Membership", category="Health")
+            tx7 = TransactionTable(username="emma", date=(now - datetime.timedelta(days=3)).strftime("%Y-%m-%d %H:%M"), type="Credit", amount_paise=to_paise("4500.00"), description="Dividend Payout", category="Investments")
             
             session.add_all([tx1, tx2, tx3, tx4, tx5, tx6, tx7])
             session.commit()
             
             # Seed Fixed Deposits
-            fd1 = FixedDepositTable(id="FD-9842", username="alice", principal_amount=10000.00, interest_rate="6.5% p.a.", tenure="24 months", booking_date="2025-10-15", maturity_date="2027-10-15", status="Active")
-            fd2 = FixedDepositTable(id="FD-1120", username="bob", principal_amount=5000.00, interest_rate="5.8% p.a.", tenure="12 months", booking_date="2026-01-10", maturity_date="2027-01-10", status="Active")
-            fd3 = FixedDepositTable(id="FD-3040", username="david", principal_amount=25000.00, interest_rate="7.0% p.a.", tenure="36 months", booking_date="2024-05-12", maturity_date="2027-05-12", status="Active")
+            fd1 = FixedDepositTable(id="FD-9842", username="alice", principal_amount_paise=to_paise("10000.00"), interest_rate="6.5% p.a.", tenure="24 months", booking_date="2025-10-15", maturity_date="2027-10-15", status="Active")
+            fd2 = FixedDepositTable(id="FD-1120", username="bob", principal_amount_paise=to_paise("5000.00"), interest_rate="5.8% p.a.", tenure="12 months", booking_date="2026-01-10", maturity_date="2027-01-10", status="Active")
+            fd3 = FixedDepositTable(id="FD-3040", username="david", principal_amount_paise=to_paise("25000.00"), interest_rate="7.0% p.a.", tenure="36 months", booking_date="2024-05-12", maturity_date="2027-05-12", status="Active")
             
             session.add_all([fd1, fd2, fd3])
             session.commit()

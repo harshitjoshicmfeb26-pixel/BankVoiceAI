@@ -8,6 +8,7 @@ from audit import record_audit_event
 import payment_auth
 from database import get_db_session
 from models import UserTable, TransactionTable
+from money import paise_to_rupees_decimal, paise_to_rupees_str, to_paise
 from rate_limit import (
     PAYMENT_APPROVAL_RATE_LIMIT_MAX,
     PAYMENT_APPROVAL_RATE_LIMIT_WINDOW_SECONDS,
@@ -15,8 +16,8 @@ from rate_limit import (
 )
 from schemas import DirectPaymentRequest
 from transfers import (
-    MAX_IMPS_DAILY_LIMIT,
-    MAX_IMPS_PER_TX,
+    MAX_IMPS_DAILY_LIMIT_PAISE,
+    MAX_IMPS_PER_TX_PAISE,
     FaceApprovalNotAllowed,
     InsufficientFundsError,
     TransferError,
@@ -40,21 +41,23 @@ def _classify_transfer_error(exc: TransferError) -> str:
 
 @router.get("/api/payments/approval-requirements")
 async def get_payment_approval_requirements(
-    amount: float,
+    amount: str,
     session: Session = Depends(get_db_session),
     current_user: str = Depends(get_current_user),
 ):
-    if not math.isfinite(amount) or amount <= 0:
-        raise HTTPException(status_code=400, detail="Transfer amount must be positive.")
+    try:
+        amount_paise = to_paise(amount)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
-    eval_info = payment_auth.evaluate_approval(session, current_user, amount)
+    eval_info = payment_auth.evaluate_approval(session, current_user, amount_paise)
     return {
         "required": eval_info["required"],
         "reason": eval_info["reason"],
-        "rolling_total": eval_info["rolling_total"],
-        "face_only_max": eval_info["face_only_max"],
-        "face_only_cap": eval_info["face_only_cap"],
-        "face_only_remaining": eval_info["face_only_remaining"],
+        "rolling_total": paise_to_rupees_decimal(eval_info["rolling_total_paise"]),
+        "face_only_max": paise_to_rupees_decimal(eval_info["face_only_max_paise"]),
+        "face_only_cap": paise_to_rupees_decimal(eval_info["face_only_cap_paise"]),
+        "face_only_remaining": paise_to_rupees_decimal(eval_info["face_only_remaining_paise"]),
     }
 
 
@@ -84,22 +87,24 @@ async def direct_transfer_endpoint(
     
     if sender_username == recipient_username:
         raise HTTPException(status_code=400, detail="Cannot transfer money to yourself.")
-        
-    if request.amount <= 0:
-        raise HTTPException(status_code=400, detail="Transfer amount must be positive.")
+
+    try:
+        amount_paise = to_paise(request.amount)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
     # Enforce IMPS limits from banking operations policy
-    if request.amount > MAX_IMPS_PER_TX:
+    if amount_paise > MAX_IMPS_PER_TX_PAISE:
         record_audit_event(
             "quick_transfer",
             username=sender_username,
             channel="web",
             request=http_request,
-            details={"status": "rejected", "reason": "limit", "amount": request.amount, "recipient": recipient_username, "channel": "web"},
+            details={"status": "rejected", "reason": "limit", "amount_paise": amount_paise, "recipient": recipient_username, "channel": "web"},
         )
         raise HTTPException(
             status_code=400, 
-            detail=f"Transfer amount exceeds maximum per-transaction limit of ₹{MAX_IMPS_PER_TX:,.2f}."
+            detail=f"Transfer amount exceeds maximum per-transaction limit of {paise_to_rupees_str(MAX_IMPS_PER_TX_PAISE)}."
         )
 
     today_str = datetime.datetime.now().strftime("%Y-%m-%d")
@@ -110,19 +115,19 @@ async def direct_transfer_endpoint(
             TransactionTable.date.like(f"{today_str}%")
         )
     ).all()
-    daily_spent = sum(t.amount for t in recent_txs)
-    if daily_spent + request.amount > MAX_IMPS_DAILY_LIMIT:
-        remaining = max(0.0, MAX_IMPS_DAILY_LIMIT - daily_spent)
+    daily_spent_paise = sum(int(t.amount_paise) for t in recent_txs)
+    if daily_spent_paise + amount_paise > MAX_IMPS_DAILY_LIMIT_PAISE:
+        remaining_paise = max(0, MAX_IMPS_DAILY_LIMIT_PAISE - daily_spent_paise)
         record_audit_event(
             "quick_transfer",
             username=sender_username,
             channel="web",
             request=http_request,
-            details={"status": "rejected", "reason": "limit", "amount": request.amount, "recipient": recipient_username, "channel": "web"},
+            details={"status": "rejected", "reason": "limit", "amount_paise": amount_paise, "recipient": recipient_username, "channel": "web"},
         )
         raise HTTPException(
             status_code=400,
-            detail=f"Daily IMPS transfer limit of ₹{MAX_IMPS_DAILY_LIMIT:,.2f} exceeded. You have already transferred ₹{daily_spent:,.2f} today. Remaining daily allowance: ₹{remaining:,.2f}."
+            detail=f"Daily IMPS transfer limit of {paise_to_rupees_str(MAX_IMPS_DAILY_LIMIT_PAISE)} exceeded. You have already transferred {paise_to_rupees_str(daily_spent_paise)} today. Remaining daily allowance: {paise_to_rupees_str(remaining_paise)}."
         )
         
     sender = session.exec(select(UserTable).where(UserTable.username == sender_username)).first()
@@ -138,8 +143,8 @@ async def direct_transfer_endpoint(
         session.add(sender)
         session.commit()
 
-    rolling_total = payment_auth.compute_face_only_rolling_total(session, sender_username)
-    required = payment_auth.required_approval(session, sender_username, request.amount)
+    rolling_total_paise = payment_auth.compute_face_only_rolling_total_paise(session, sender_username)
+    required = payment_auth.required_approval(session, sender_username, amount_paise)
 
     identity_result = "n/a"
     liveness_result = "n/a"
@@ -152,7 +157,7 @@ async def direct_transfer_endpoint(
             if not request.mpin or not request.mpin.strip():
                 payment_auth.log_payment_approval(
                     username=sender_username,
-                    amount=request.amount,
+                    amount_paise=amount_paise,
                     channel="web",
                     required=required,
                     method_used=method_used,
@@ -160,7 +165,7 @@ async def direct_transfer_endpoint(
                     liveness_result="skipped",
                     best_similarity=None,
                     liveness_score=None,
-                    rolling_total=rolling_total,
+                    rolling_total_paise=rolling_total_paise,
                     outcome="mpin_missing",
                     elapsed_ms=(time.perf_counter() - start_time) * 1000.0,
                 )
@@ -169,7 +174,7 @@ async def direct_transfer_endpoint(
                     username=sender_username,
                     channel="web",
                     request=http_request,
-                    details={"status": "rejected", "reason": "wrong_mpin", "method": method_used, "amount": request.amount, "recipient": recipient_username, "channel": "web"},
+                    details={"status": "rejected", "reason": "wrong_mpin", "method": method_used, "amount_paise": amount_paise, "recipient": recipient_username, "channel": "web"},
                 )
                 raise HTTPException(status_code=400, detail="MPIN required for this transfer.")
             locked_mpin, secs_mpin = is_mpin_locked(sender)
@@ -177,7 +182,7 @@ async def direct_transfer_endpoint(
                 mins_mpin = max(1, math.ceil(secs_mpin / 60))
                 payment_auth.log_payment_approval(
                     username=sender_username,
-                    amount=request.amount,
+                    amount_paise=amount_paise,
                     channel="web",
                     required=required,
                     method_used=method_used,
@@ -185,7 +190,7 @@ async def direct_transfer_endpoint(
                     liveness_result="skipped",
                     best_similarity=None,
                     liveness_score=None,
-                    rolling_total=rolling_total,
+                    rolling_total_paise=rolling_total_paise,
                     outcome="mpin_locked",
                     elapsed_ms=(time.perf_counter() - start_time) * 1000.0,
                 )
@@ -194,7 +199,7 @@ async def direct_transfer_endpoint(
                     username=sender_username,
                     channel="web",
                     request=http_request,
-                    details={"status": "rejected", "reason": "locked", "method": method_used, "amount": request.amount, "recipient": recipient_username, "channel": "web"},
+                    details={"status": "rejected", "reason": "locked", "method": method_used, "amount_paise": amount_paise, "recipient": recipient_username, "channel": "web"},
                 )
                 raise HTTPException(
                     status_code=423,
@@ -206,11 +211,11 @@ async def direct_transfer_endpoint(
                 session,
                 sender,
                 request.frames,
-                amount=request.amount,
+                amount_paise=amount_paise,
                 channel="web",
                 required=required,
                 method_used=method_used,
-                rolling_total=rolling_total,
+                rolling_total_paise=rolling_total_paise,
                 start_time=start_time,
             )
         except payment_auth.PaymentFaceError as pfe:
@@ -228,7 +233,7 @@ async def direct_transfer_endpoint(
                     "status": "rejected",
                     "reason": reason_map.get(pfe.code, "face_not_recognised"),
                     "method": method_used,
-                    "amount": request.amount,
+                    "amount_paise": amount_paise,
                     "recipient": recipient_username,
                     "channel": "web",
                 },
@@ -244,7 +249,7 @@ async def direct_transfer_endpoint(
                     "status": "rejected",
                     "reason": "locked" if exc.status_code == 423 else "face_not_recognised",
                     "method": method_used,
-                    "amount": request.amount,
+                    "amount_paise": amount_paise,
                     "recipient": recipient_username,
                     "channel": "web",
                 },
@@ -263,7 +268,7 @@ async def direct_transfer_endpoint(
             except HTTPException as exc:
                 payment_auth.log_payment_approval(
                     username=sender_username,
-                    amount=request.amount,
+                    amount_paise=amount_paise,
                     channel="web",
                     required=required,
                     method_used=method_used,
@@ -271,7 +276,7 @@ async def direct_transfer_endpoint(
                     liveness_result=liveness_result,
                     best_similarity=best_similarity,
                     liveness_score=liveness_score,
-                    rolling_total=rolling_total,
+                    rolling_total_paise=rolling_total_paise,
                     outcome="mpin_locked" if exc.status_code == 423 else "incorrect_mpin",
                     elapsed_ms=(time.perf_counter() - start_time) * 1000.0,
                 )
@@ -284,7 +289,7 @@ async def direct_transfer_endpoint(
                         "status": "rejected",
                         "reason": "locked" if exc.status_code == 423 else "wrong_mpin",
                         "method": method_used,
-                        "amount": request.amount,
+                        "amount_paise": amount_paise,
                         "recipient": recipient_username,
                         "channel": "web",
                     },
@@ -297,7 +302,7 @@ async def direct_transfer_endpoint(
         if not request.mpin or not request.mpin.strip():
             payment_auth.log_payment_approval(
                 username=sender_username,
-                amount=request.amount,
+                amount_paise=amount_paise,
                 channel="web",
                 required=required,
                 method_used=method_used,
@@ -305,7 +310,7 @@ async def direct_transfer_endpoint(
                 liveness_result=liveness_result,
                 best_similarity=None,
                 liveness_score=None,
-                rolling_total=rolling_total,
+                rolling_total_paise=rolling_total_paise,
                 outcome="mpin_missing",
                 elapsed_ms=(time.perf_counter() - start_time) * 1000.0,
             )
@@ -314,7 +319,7 @@ async def direct_transfer_endpoint(
                 username=sender_username,
                 channel="web",
                 request=http_request,
-                details={"status": "rejected", "reason": "wrong_mpin", "method": method_used, "amount": request.amount, "recipient": recipient_username, "channel": "web"},
+                details={"status": "rejected", "reason": "wrong_mpin", "method": method_used, "amount_paise": amount_paise, "recipient": recipient_username, "channel": "web"},
             )
             raise HTTPException(status_code=400, detail="MPIN required for this transfer.")
 
@@ -323,7 +328,7 @@ async def direct_transfer_endpoint(
         except HTTPException as exc:
             payment_auth.log_payment_approval(
                 username=sender_username,
-                amount=request.amount,
+                amount_paise=amount_paise,
                 channel="web",
                 required=required,
                 method_used=method_used,
@@ -331,7 +336,7 @@ async def direct_transfer_endpoint(
                 liveness_result=liveness_result,
                 best_similarity=None,
                 liveness_score=None,
-                rolling_total=rolling_total,
+                rolling_total_paise=rolling_total_paise,
                 outcome="mpin_locked" if exc.status_code == 423 else "incorrect_mpin",
                 elapsed_ms=(time.perf_counter() - start_time) * 1000.0,
             )
@@ -344,7 +349,7 @@ async def direct_transfer_endpoint(
                     "status": "rejected",
                     "reason": "locked" if exc.status_code == 423 else "wrong_mpin",
                     "method": method_used,
-                    "amount": request.amount,
+                    "amount_paise": amount_paise,
                     "recipient": recipient_username,
                     "channel": "web",
                 },
@@ -357,7 +362,7 @@ async def direct_transfer_endpoint(
             session=session,
             sender_username=sender_username,
             recipient_username=recipient_username,
-            amount=request.amount,
+            amount_paise=amount_paise,
             source_account=request.source_account,
             channel="web",
             auth_method=auth_method,
@@ -365,7 +370,7 @@ async def direct_transfer_endpoint(
     except TransferError as e:
         payment_auth.log_payment_approval(
             username=sender_username,
-            amount=request.amount,
+            amount_paise=amount_paise,
             channel="web",
             required=required,
             method_used=method_used,
@@ -373,7 +378,7 @@ async def direct_transfer_endpoint(
             liveness_result=liveness_result,
             best_similarity=best_similarity,
             liveness_score=liveness_score,
-            rolling_total=rolling_total,
+            rolling_total_paise=rolling_total_paise,
             outcome="transfer_error",
             elapsed_ms=(time.perf_counter() - start_time) * 1000.0,
         )
@@ -386,7 +391,7 @@ async def direct_transfer_endpoint(
                 "status": "rejected",
                 "reason": _classify_transfer_error(e),
                 "method": auth_method,
-                "amount": request.amount,
+                "amount_paise": amount_paise,
                 "recipient": recipient_username,
                 "channel": "web",
             },
@@ -395,7 +400,7 @@ async def direct_transfer_endpoint(
 
     payment_auth.log_payment_approval(
         username=sender_username,
-        amount=request.amount,
+        amount_paise=amount_paise,
         channel="web",
         required=required,
         method_used=method_used,
@@ -403,7 +408,7 @@ async def direct_transfer_endpoint(
         liveness_result=liveness_result,
         best_similarity=best_similarity,
         liveness_score=liveness_score,
-        rolling_total=rolling_total,
+        rolling_total_paise=rolling_total_paise,
         outcome="approved",
         elapsed_ms=(time.perf_counter() - start_time) * 1000.0,
     )
@@ -415,7 +420,7 @@ async def direct_transfer_endpoint(
         details={
             "status": "approved",
             "method": auth_method,
-            "amount": request.amount,
+            "amount_paise": amount_paise,
             "recipient": recipient_username,
             "channel": "web",
             "tx_id": result.get("tx_id"),
@@ -424,5 +429,5 @@ async def direct_transfer_endpoint(
 
     return {
         "success": True,
-        "message": f"Successfully transferred ₹{request.amount:.2f} to {result['recipient_name']}."
+        "message": f"Successfully transferred {paise_to_rupees_str(amount_paise, grouping=False)} to {result['recipient_name']}."
     }

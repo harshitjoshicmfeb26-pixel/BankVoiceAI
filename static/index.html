@@ -66,7 +66,7 @@
                             </button>
                             <label class="settings-toggle-item" id="lbl-setting-read-payment-details" for="setting-read-payment-details">
                                 <input type="checkbox" id="setting-read-payment-details">
-                                <span id="text-read-payment-details">Read payment details aloud</span>
+                                <span id="text-read-payment-details">Read amounts aloud</span>
                             </label>
                         </div>
                     </div>
@@ -95,8 +95,14 @@
                         </div>
                         <div class="input-group" style="margin-bottom: 0.4rem;">
                             <label for="login-password"><i class="fa-solid fa-lock"></i> Password</label>
-                            <input type="password" id="login-password" placeholder="Enter password (e.g. password123)"
-                                required>
+                            <div class="password-input-container">
+                                <input type="password" id="login-password" placeholder="Enter password (e.g. password123)"
+                                    required>
+                                <button type="button" class="password-toggle-btn" data-password-toggle="login-password"
+                                    aria-label="Show password" title="Show password">
+                                    <i class="fa-solid fa-eye"></i>
+                                </button>
+                            </div>
                         </div>
                         <div style="display: flex; justify-content: flex-end; margin-bottom: 1rem; width: 100%;">
                             <a href="#" id="forgot-password-link"
@@ -216,7 +222,15 @@
                             </div>
                             <div class="input-group">
                                 <label for="register-password"><i class="fa-solid fa-key"></i> Choose Password</label>
-                                <input type="password" id="register-password" placeholder="Choose password" required>
+                                <div class="password-input-container">
+                                    <input type="password" id="register-password" placeholder="Choose password" required>
+                                    <button type="button" class="password-toggle-btn"
+                                        data-password-toggle="register-password" aria-label="Show password"
+                                        title="Show password">
+                                        <i class="fa-solid fa-eye"></i>
+                                    </button>
+                                </div>
+                                <span class="input-subhint" id="register-password-hint">At least 8 characters. Avoid common passwords and your name.</span>
                             </div>
                             <div class="input-group">
                                 <label for="register-mpin"><i class="fa-solid fa-shield-halved"></i> Set MPIN (4
@@ -286,6 +300,7 @@
                             </div>
                         </div>
 
+                        <div id="register-error-msg" class="auth-error-msg hidden" role="alert"></div>
                         <button type="submit" class="auth-submit-btn register">Register Account</button>
                     </form>
                 </div>
@@ -965,8 +980,17 @@
                         </div>
                         <div class="input-group">
                             <label for="reset-new-password"><i class="fa-solid fa-lock"></i> New Password</label>
-                            <input type="password" id="reset-new-password" placeholder="Enter new password" required>
+                            <div class="password-input-container">
+                                <input type="password" id="reset-new-password" placeholder="Enter new password" required>
+                                <button type="button" class="password-toggle-btn"
+                                    data-password-toggle="reset-new-password" aria-label="Show password"
+                                    title="Show password">
+                                    <i class="fa-solid fa-eye"></i>
+                                </button>
+                            </div>
+                            <span class="input-subhint" id="reset-password-hint">At least 8 characters. Avoid common passwords and your name.</span>
                         </div>
+                        <div id="reset-error-msg" class="auth-error-msg hidden" role="alert"></div>
                     </div>
                 </div>
                 <div class="modal-footer" style="padding-top: 0.8rem;">
@@ -1166,7 +1190,7 @@
     </button>
 
     <!-- Script loading -->
-    <script src="app.js?v=1.1.6"></script>
+    <script src="app.js?v=1.1.8"></script>
 </body>
 
 </html>

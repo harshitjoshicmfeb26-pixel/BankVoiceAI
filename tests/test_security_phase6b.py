@@ -267,7 +267,7 @@ def test_audit_records_all_transfer_reset_auth_and_lockout_events(client, monkey
     monkeypatch.setattr(chat_router, "client", None)
     with Session(engine) as session:
         alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
-        alice.savings_balance = 20000.0
+        alice.savings_balance_paise = 2000000
         alice.face_embedding = [0.1] * 128
         alice.face_model_version = payment_auth.face_verification.SFACE_MODEL_VERSION if hasattr(payment_auth, "face_verification") else alice.face_model_version
         session.add(alice)
@@ -348,12 +348,14 @@ def test_audit_records_all_transfer_reset_auth_and_lockout_events(client, monkey
         json={"pending_id": exp_pid, "frames": [frame]},
     ).status_code == 410
 
-    # Insufficient funds on chat typed-MPIN
-    c_insuff = client.post(
-        "/api/chat",
-        headers={"Authorization": f"Bearer {token}"},
-        json={"username": "alice", "message": "send 9000 from checking to bob", "language": "en-IN"},
-    )
+    # Insufficient funds on chat typed-MPIN (force simulation pending creation to exercise MPIN execution audit path)
+    with monkeypatch.context() as m:
+        m.setattr(chat_router.fast_path, "try_handle_fast_path", lambda *_a, **_kw: None)
+        c_insuff = client.post(
+            "/api/chat",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"username": "alice", "message": "send 9000 from checking to bob", "language": "en-IN"},
+        )
     assert c_insuff.json()["pending_transfer"] is True
     client.post(
         "/api/chat",
@@ -408,7 +410,7 @@ def test_audit_records_all_transfer_reset_auth_and_lockout_events(client, monkey
     ).status_code == 200
     assert client.post(
         "/api/forgot-password/reset",
-        json={"username": "alice", "security_answer": "Spot", "new_password": "newpassword123"},
+        json={"username": "alice", "security_answer": "Spot", "new_password": "maple-river-849"},
     ).status_code == 200
 
     # Trigger lockout_started with 5 wrong MPINs

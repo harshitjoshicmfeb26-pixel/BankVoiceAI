@@ -127,8 +127,8 @@ def test_dark_frame_rejected_without_lockout_or_model_run(client, monkeypatch):
         json={
             "name": "Dark Tester",
             "username": "darkuser1",
-            "password": "password123",
-            "mpin": "1234",
+            "password": "maple-river-849",
+            "mpin": "4825",
             "voice_passphrase": "my voice passphrase here",
             "security_question": "What is your favorite pet's name?",
             "security_answer": "Rex",

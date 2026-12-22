@@ -34,7 +34,7 @@ def test_voice_per_transaction_cap():
     res_allowed = send_money(recipient="bob", amount=500.0, source_account="savings")
     print(f"Transfer ₹500 result:\n  -> {res_allowed}")
     assert get_state_store().has_pending_transfer("alice"), "Expected transfer to be pending for alice"
-    assert get_state_store().get_pending_transfer("alice")["amount"] == 500.0
+    assert get_state_store().get_pending_transfer("alice")["amount_paise"] == 50000
     print("✅ Allowed ₹500 transfer successfully placed into pending state.")
     get_state_store().delete_pending_transfer("alice")
 
@@ -49,7 +49,7 @@ def test_voice_daily_cumulative_cap():
             username="alice",
             date=today_str,
             type="Debit",
-            amount=12000.0,
+            amount_paise=1200000,
             description="Transfer to charlie (via Voice)",
             category="Transfers",
             channel="Voice"
@@ -58,7 +58,7 @@ def test_voice_daily_cumulative_cap():
             username="alice",
             date=today_str,
             type="Debit",
-            amount=10000.0,
+            amount_paise=1000000,
             description="Transfer to david (via Voice)",
             category="Transfers",
             channel="Voice"
@@ -79,7 +79,7 @@ def test_voice_daily_cumulative_cap():
             # An allowed transfer of ₹500 (total ₹22,500 <= ₹25,000) should succeed
             res_ok = send_money(recipient="bob", amount=500.0, source_account="savings")
             assert get_state_store().has_pending_transfer("alice")
-            assert get_state_store().get_pending_transfer("alice")["amount"] == 500.0
+            assert get_state_store().get_pending_transfer("alice")["amount_paise"] == 50000
             print("✅ Transfer within remaining allowance (₹500) successfully accepted.")
             get_state_store().delete_pending_transfer("alice")
         finally:

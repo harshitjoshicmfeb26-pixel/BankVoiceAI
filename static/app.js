@@ -133,6 +133,8 @@ const elementSelectors = {
     'label[for="register-name"]': 'register-name-label',
     'label[for="register-username"]': 'register-username-label',
     'label[for="register-password"]': 'register-password-label',
+    '#register-password-hint': 'register-password-hint',
+    '#reset-password-hint': 'reset-password-hint',
     'label[for="register-mpin"]': 'register-mpin-label',
     'label[for="register-passphrase"]': 'register-passphrase-label',
     'label[for="register-question"]': 'register-question-label',
@@ -364,7 +366,9 @@ const translations = {
         'pm-say-yes-status': 'Say yes / haan / ho to send, or no to cancel.',
         'pm-listening-prefix': 'Listening...',
         'pm-no-confirmation': 'No confirmation received. Payment cancelled.',
-        'setting-read-payment-details': 'Read payment details aloud'
+        'setting-read-payment-details': 'Read amounts aloud',
+        'register-password-hint': 'At least 8 characters. Avoid common passwords and your name.',
+        'reset-password-hint': 'At least 8 characters. Avoid common passwords and your name.'
     },
     'hi-IN': {
         'tab-login-btn': 'सुरक्षित लॉगिन',
@@ -494,7 +498,9 @@ const translations = {
         'pm-say-yes-status': 'भेजने के लिए yes / हां / हो बोलें, या रद्द करने के लिए नहीं बोलें।',
         'pm-listening-prefix': 'सुन रहा हूँ...',
         'pm-no-confirmation': 'कोई पुष्टि प्राप्त नहीं हुई। भुगतान रद्द कर दिया गया।',
-        'setting-read-payment-details': 'भुगतान विवरण बोलकर सुनाएं'
+        'setting-read-payment-details': 'राशि बोलकर सुनाएं',
+        'register-password-hint': 'कम से कम 8 अक्षर। आम पासवर्ड और अपने नाम से बचें।',
+        'reset-password-hint': 'कम से कम 8 अक्षर। आम पासवर्ड और अपने नाम से बचें।'
     },
     'mr-IN': {
         'tab-login-btn': 'सुरक्षित लॉगिन',
@@ -624,7 +630,9 @@ const translations = {
         'pm-say-yes-status': 'पाठवण्यासाठी yes / हां / हो बोला, किंवा रद्द करण्यासाठी नाही बोला.',
         'pm-listening-prefix': 'ऐकत आहे...',
         'pm-no-confirmation': 'कोणतीही पुष्टी मिळाली नाही. पेमेंट रद्द केले.',
-        'setting-read-payment-details': 'पेमेंट तपशील मोठ्याने वाचून दाखवा'
+        'setting-read-payment-details': 'रक्कम बोलून दाखवा',
+        'register-password-hint': 'किमान 8 अक्षरे. सामान्य पासवर्ड आणि तुमचे नाव टाळा.',
+        'reset-password-hint': 'किमान 8 अक्षरे. सामान्य पासवर्ड आणि तुमचे नाव टाळा.'
     }
 };
 
@@ -1119,11 +1127,35 @@ loginForm.addEventListener('submit', async (e) => {
     }
 });
 
+// Show/hide password toggle buttons
+document.querySelectorAll('[data-password-toggle]').forEach((toggleBtn) => {
+    toggleBtn.addEventListener('click', () => {
+        const targetId = toggleBtn.getAttribute('data-password-toggle');
+        const inputEl = targetId ? document.getElementById(targetId) : null;
+        if (!inputEl) return;
+        const willShow = inputEl.type === 'password';
+        inputEl.type = willShow ? 'text' : 'password';
+        toggleBtn.setAttribute('aria-label', willShow ? 'Hide password' : 'Show password');
+        toggleBtn.setAttribute('title', willShow ? 'Hide password' : 'Show password');
+        const icon = toggleBtn.querySelector('i');
+        if (icon) {
+            icon.classList.toggle('fa-eye', !willShow);
+            icon.classList.toggle('fa-eye-slash', willShow);
+        }
+    });
+});
+
 // Registration Form Submission
 registerForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     const submitBtn = registerForm.querySelector('button[type="submit"]');
     if (submitBtn && submitBtn.disabled) return;
+
+    const registerErrorEl = document.getElementById('register-error-msg');
+    if (registerErrorEl) {
+        registerErrorEl.textContent = '';
+        registerErrorEl.classList.add('hidden');
+    }
 
     const name = document.getElementById('register-name').value;
     const username = document.getElementById('register-username').value;
@@ -1155,13 +1187,19 @@ registerForm.addEventListener('submit', async (e) => {
                 voice_audio_mime: enrolledVoiceAudioMime,
                 security_question: securityQuestion,
                 security_answer: securityAnswer,
-                face_image_base64: capturedFaceBase64
+                face_image_base64: capturedFaceBase64,
+                language: selectedLanguage
             })
         });
 
         if (!response.ok) {
             const err = await response.json();
-            alert(err.detail || "Registration failed.");
+            const msg = err.detail || "Registration failed.";
+            if (registerErrorEl) {
+                registerErrorEl.textContent = msg;
+                registerErrorEl.classList.remove('hidden');
+            }
+            alert(msg);
             return;
         }
 
@@ -1743,7 +1781,7 @@ async function handleUserSpeech(text) {
     assistantTag.textContent = 'NidhiVani Assistant:';
 
     const assistantText = document.createElement('p');
-    assistantText.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> Checking ledger...';
+    assistantText.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> Thinking…';
 
     assistantBubble.appendChild(assistantTag);
     assistantBubble.appendChild(assistantText);
@@ -1760,6 +1798,12 @@ async function handleUserSpeech(text) {
         if (chatDisplay) chatDisplay.scrollTop = chatDisplay.scrollHeight;
     };
     scrollChatToBottom();
+
+    const stillWorkingTimer = setTimeout(() => {
+        if (assistantText && assistantText.textContent.trim() === 'Thinking…') {
+            assistantText.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> Still working…';
+        }
+    }, 4000);
 
     try {
         const response = await fetchWithAuth('/api/chat', {
@@ -1836,7 +1880,10 @@ async function handleUserSpeech(text) {
                 onPaymentPromptSpoken();
             });
         } else {
-            speakText(data.response);
+            const textToSpeak = (!isReadPaymentDetailsAloudEnabled() && typeof data.speech_text === 'string' && data.speech_text)
+                ? data.speech_text
+                : data.response;
+            speakText(textToSpeak);
             if (data.pending_transfer) {
                 mpinInputWrapper.classList.remove('hidden');
                 typeMpinInput.value = '';
@@ -1898,6 +1945,8 @@ async function handleUserSpeech(text) {
         assistantText.textContent = "Error communicating with NidhiVani AI ledger service.";
         scrollChatToBottom();
         speakText("I encountered an error communicating with the banking server.");
+    } finally {
+        clearTimeout(stillWorkingTimer);
     }
 }
 
@@ -2369,6 +2418,11 @@ const showResetModal = (isLoggedIn = false) => {
     if (resetPasswordModal) {
         resetPasswordModal.classList.remove('hidden');
     }
+    const resetErrorEl = document.getElementById('reset-error-msg');
+    if (resetErrorEl) {
+        resetErrorEl.textContent = '';
+        resetErrorEl.classList.add('hidden');
+    }
     if (resetPasswordForm) {
         resetPasswordForm.reset();
     }
@@ -2435,6 +2489,12 @@ if (resetPasswordForm) {
     resetPasswordForm.addEventListener('submit', async (e) => {
         e.preventDefault();
 
+        const resetErrorEl = document.getElementById('reset-error-msg');
+        if (resetErrorEl) {
+            resetErrorEl.textContent = '';
+            resetErrorEl.classList.add('hidden');
+        }
+
         const username = resetUsernameInput ? resetUsernameInput.value.trim() : '';
         const answer = resetAnswerInput ? resetAnswerInput.value.trim() : '';
         const newPassword = resetNewPasswordInput ? resetNewPasswordInput.value : '';
@@ -2451,13 +2511,19 @@ if (resetPasswordForm) {
                 body: JSON.stringify({
                     username: username,
                     security_answer: answer,
-                    new_password: newPassword
+                    new_password: newPassword,
+                    language: selectedLanguage
                 })
             });
 
             if (!response.ok) {
                 const err = await response.json();
-                alert(err.detail || "Failed to reset password.");
+                const msg = err.detail || "Failed to reset password.";
+                if (resetErrorEl) {
+                    resetErrorEl.textContent = msg;
+                    resetErrorEl.classList.remove('hidden');
+                }
+                alert(msg);
                 return;
             }
 
