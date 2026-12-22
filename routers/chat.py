@@ -37,6 +37,7 @@ from assistant import (
     current_language_var,
     last_queried_transactions,
     queried_transactions_box_var,
+    last_rag_result_box_var,
 )
 from state_store import get_state_store
 from agents_graph import agents_graph, last_llm_calls_var
@@ -363,6 +364,7 @@ def _invoke_graph_sync(
     llm_calls: list[dict],
 ) -> tuple[dict, Optional[list]]:
     tx_box: dict = {}
+    rag_box: dict = {}
     tok_user = current_user_var.set(username)
     tok_lang = current_language_var.set(effective_language)
     tok_msg = current_user_message_var.set(raw_message)
@@ -370,11 +372,13 @@ def _invoke_graph_sync(
     tok_calls = last_llm_calls_var.set(llm_calls)
     tok_txs = last_queried_transactions.set(None)
     tok_tx_box = queried_transactions_box_var.set(tx_box)
+    tok_rag = last_rag_result_box_var.set(rag_box)
     try:
         result = agents_graph.invoke(inputs, config={"recursion_limit": 12})
         queried_txs = tx_box["rows"] if "rows" in tx_box else last_queried_transactions.get()
         return result, queried_txs
     finally:
+        last_rag_result_box_var.reset(tok_rag)
         queried_transactions_box_var.reset(tok_tx_box)
         last_queried_transactions.reset(tok_txs)
         last_llm_calls_var.reset(tok_calls)
@@ -1276,10 +1280,16 @@ async def chat_endpoint(
             sim_agent = "Simulation (Fixed Deposit Specialist)"
         else:
             # 100% Offline PostgreSQL RAG Retrieval for Support Queries & Policy Inquiries
-            from rag_service import search_knowledge_base
+            from rag_service import format_policy_date_note, search_knowledge_base
             rag_result = search_knowledge_base(request.message, effective_language)
             if rag_result.get("found"):
-                response_text = api_error_msg + rag_result["answer"]
+                chunks = rag_result.get("chunks") or []
+                if chunks:
+                    joined_text = " ".join(str(c.get("text") or "").strip() for c in chunks)
+                    date_note = format_policy_date_note(rag_result.get("last_updated"))
+                    response_text = api_error_msg + f"{joined_text} {date_note}".strip()
+                else:
+                    response_text = api_error_msg + rag_result["answer"]
                 sim_agent = "Simulation (Support Specialist)"
             elif any(w in user_msg for w in ["fd", "fixed deposit", "मुदत", "सावधि"]):
                 # Fallback to user's FD records only if RAG found nothing relevant

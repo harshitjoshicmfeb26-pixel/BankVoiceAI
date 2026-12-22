@@ -69,7 +69,10 @@ NidhiVani AI is a cutting-edge, voice-first digital banking assistant built for 
 ├── models.py                       # UserTable, TransactionTable, BankKnowledgeChunk
 ├── rag_service.py                  # PostgreSQL RAG engine & cross-script search
 ├── main.py                         # FastAPI application entrypoint
-├── test_rag_comprehensive.py       # 26-case automated RAG test suite
+├── tests/
+│   ├── rag_eval/gold_set.jsonl     # 60-case stratified RAG gold evaluation set
+│   └── test_rag_eval.py            # CI sparse RAG, grounding, & guardrail pytest suite
+├── scripts/eval_rag.py             # Offline + optional --e2e RAG evaluation harness
 ├── SESSION_HANDOFF.md              # Current session state & continuity notes
 ├── requirements.txt                # Python dependencies manifest
 └── .env.template                   # Environment variable template
@@ -114,9 +117,9 @@ Ensure the following variables are configured:
 * `JWT_SECRET`: Random secret string for JWT token generation (matching `.env.template`).
 
 ### 4. Database Initialization & Seeding
-Start the server or run the test suite to automatically initialize tables and seed the 18 multilingual knowledge base chunks:
+Start the server or run the RAG test suite to automatically initialize tables and seed the 18 multilingual knowledge base chunks:
 ```bash
-python test_rag_comprehensive.py
+pytest -v tests/test_rag_eval.py
 ```
 
 ### 5. Launch the Server
@@ -129,16 +132,9 @@ Open [http://127.0.0.1:8001](http://127.0.0.1:8001) in your browser.
 
 ## 🧪 Testing & Validation
 
-Run the comprehensive 26-test RAG suite covering all 6 banking categories, cross-script queries, compound branch/rate queries, and security guardrails:
+Run the CI RAG suite (sparse-only assertions, grounding post-check, and injection guard tests) or the full offline/E2E evaluator:
 
 ```bash
-python test_rag_comprehensive.py
-```
-
-Expected Output:
-```
-======================================================================
-📊 SUMMARY: 26/26 Tests Passed (100.0%)
-⚡ AVERAGE RETRIEVAL LATENCY: 2.12 ms per query
-======================================================================
+pytest -v tests/test_rag_eval.py
+python scripts/eval_rag.py --e2e
 ```

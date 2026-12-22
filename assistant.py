@@ -42,6 +42,8 @@ current_language_var = contextvars.ContextVar("current_language", default="en-in
 # Context variable to hold transactions returned by the last query
 last_queried_transactions = contextvars.ContextVar("last_queried_transactions", default=None)
 queried_transactions_box_var = contextvars.ContextVar("queried_transactions_box", default=None)
+# Context variable holding a mutable box updated by search_bank_knowledge_base across LangGraph nodes
+last_rag_result_box_var = contextvars.ContextVar("last_rag_result_box", default=None)
 
 
 # --- Tools defined for Gemini API (Context Aware) ---
@@ -490,4 +492,7 @@ def search_bank_knowledge_base(query: str) -> str:
     from rag_service import search_knowledge_base
     active_lang = current_language_var.get() or "en-in"
     result = search_knowledge_base(query, language=active_lang)
+    box = last_rag_result_box_var.get()
+    if isinstance(box, dict):
+        box["result"] = result
     return result["answer"]

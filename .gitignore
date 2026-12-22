@@ -20,3 +20,4 @@ local_models/
 data/*
 !data/security/
 *.npz
+reports/*.jsonl

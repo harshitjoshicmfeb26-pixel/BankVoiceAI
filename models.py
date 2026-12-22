@@ -89,4 +89,5 @@ class BankKnowledgeChunk(SQLModel, table=True):
     content_hi: str
     content_mr: str
     keywords: str = Field(index=True)
+    last_updated: Optional[str] = Field(default=None)
     embedding: Optional[List[float]] = Field(default=None, sa_column=Column(Vector(384)))

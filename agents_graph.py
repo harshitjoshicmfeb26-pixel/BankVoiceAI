@@ -16,7 +16,15 @@ from langgraph.graph import StateGraph, END
 from langgraph.graph.message import add_messages
 
 # Import database/agent tools
-from assistant import get_transaction_history, send_money, get_fixed_deposit_details, get_balance, search_bank_knowledge_base
+from assistant import (
+    get_transaction_history,
+    send_money,
+    get_fixed_deposit_details,
+    get_balance,
+    search_bank_knowledge_base,
+    last_rag_result_box_var,
+)
+from rag_service import format_policy_date_note, verify_answer_grounding
 from money import paise_to_rupees_str
 from transfers import MAX_VOICE_DAILY_LIMIT_PAISE, MAX_VOICE_PER_TX_PAISE
 from utils import log_token_usage, sanitize_display_name
@@ -332,33 +340,36 @@ def classify_intent_heuristically(messages: list) -> str:
         return "support"
 
     # 2. Key phrases mappings
+    support_phrases = [
+        "branch location", "where is the branch", "timings", "opening hours",
+        "closing hours", "customer care", "customer support", "loan rates",
+        "loan details", "interest rates", "interest rate", "credit card", "debit card",
+        "rate of interest", "fd rate", "fd rates", "fixed deposit rate", "fixed deposit rates",
+        "open fd", "open new fd", "new fd", "open fixed deposit", "minimum balance",
+        "minimum average balance", "mab", "premature withdrawal", "cyber fraud",
+        "unauthorized transaction", "imps limit", "neft limit", "rtgs limit", "daily limit",
+        "voice limit", "voice transfer limit", "voice transfer cap", "transfer limit", "transfer cap",
+    ]
+    if any(phrase in msg_clean for phrase in support_phrases):
+        return "support"
+
     account_phrases = [
-        "how much money", "check balance", "account balance", "my balance", 
-        "transaction history", "last transactions", "bank statement", "send money", 
-        "transfer money", "send to", "pay to", "transfer to", "checking account", 
-        "savings account", "पैसे पाठवा", "पैसे पाठवणे", "पैसे पाठवायचे", 
-        "पैसे पाठवायचे आहेत", "पैसे पाठव", "पैसे पाठवायचेत", "पैसे ट्रान्सफर", 
-        "पैसे पाठवायला", "पैसे पाठवायचे आहे"
+        "how much money", "check balance", "account balance", "my balance",
+        "transaction history", "last transactions", "bank statement", "send money",
+        "transfer money", "send to", "pay to", "transfer to", "checking account balance",
+        "savings account balance", "my checking", "my savings", "पैसे पाठवा", "पैसे पाठवणे",
+        "पैसे पाठवायचे", "पैसे पाठवायचे आहेत", "पैसे पाठव", "पैसे पाठवायचेत",
+        "पैसे ट्रान्सफर", "पैसे पाठवायला", "पैसे पाठवायचे आहे"
     ]
     if any(phrase in msg_clean for phrase in account_phrases):
         return "account"
 
     fd_phrases = [
-        "fixed deposit details", "my fd", "fd account", "fd maturity", 
+        "fixed deposit details", "my fd", "fd account", "fd maturity",
         "fixed deposit status", "सावधि जमा"
     ]
     if any(phrase in msg_clean for phrase in fd_phrases):
         return "fd"
-
-    support_phrases = [
-        "branch location", "where is the branch", "timings", "opening hours", 
-        "closing hours", "customer care", "customer support", "loan rates", 
-        "loan details", "interest rates", "credit card", "debit card",
-        "rate of interest", "fd rate", "fd rates", "fixed deposit rate", "fixed deposit rates",
-        "open fd", "open new fd", "new fd", "open fixed deposit", "minimum balance", "mab"
-    ]
-    if any(phrase in msg_clean for phrase in support_phrases):
-        return "support"
 
     # 3. Keyword check
     account_keywords = {
@@ -367,18 +378,21 @@ def classify_intent_heuristically(messages: list) -> str:
         "rupee", "rupees", "rs", "transferring", "account", "accounts",
         "भेज", "हस्तांतरण", "पैसे", "बैलेंस", "शेष", "शिल्लक", "व्यवहार", "इतिहास", "लेन"
     }
-    
+
     fd_keywords = {
         "fd", "fds", "fixed", "deposit", "deposits", "maturity", "tenure", "booking",
         "सावधि", "मुदत", "एफडी", "डिपॉजिट", "डिपॉझिट"
     }
-    
+
     support_keywords = {
-        "hours", "timing", "timings", "location", "locations", "branch", "branches", 
+        "hours", "timing", "timings", "location", "locations", "branch", "branches",
         "customer", "care", "support", "help", "loan", "loans", "card", "cards", "policy", "policies",
         "rate", "rates", "interest", "slab", "slabs", "senior", "bonus", "minimum", "mab", "aqb",
         "charge", "charges", "penalty", "fee", "fees", "kyc", "fraud", "1930", "helpline", "tollfree",
-        "व्याज", "ब्याज", "दर", "एफडी", "डिपॉजिट", "डिपॉझिट", "नया", "नवीन", "खोलने"
+        "imps", "neft", "rtgs", "limit", "limits", "cap", "caps", "ifsc", "micr", "unauthorized", "borrow", "flat",
+        "aadhaar", "passport", "pan", "voter", "premature", "withdrawal", "password", "passwords", "otp",
+        "व्याज", "ब्याज", "दर", "एफडी", "डिपॉजिट", "डिपॉझिट", "नया", "नवीन", "खोलने",
+        "कापले", "दाद", "फसवणूक", "धोखाधड़ी", "पासवर्ड", "कागदपत्रे", "केवायसी"
     }
     
     # Check word overlaps
@@ -545,11 +559,61 @@ def fd_agent_node(state: AgentState):
         "active_agent_name": "Fixed Deposit Specialist"
     }
 
+def _extract_ai_text(msg) -> str:
+    raw = getattr(msg, "content", "")
+    if isinstance(raw, list):
+        return "".join(
+            p if isinstance(p, str) else p.get("text", "") if isinstance(p, dict) else str(p)
+            for p in raw
+        )
+    return str(raw or "")
+
+
+def _current_turn_used_rag(messages: Sequence[BaseMessage]) -> bool:
+    last_human_idx = -1
+    for i, m in enumerate(messages):
+        if isinstance(m, HumanMessage):
+            last_human_idx = i
+    tail = messages[last_human_idx + 1 :] if last_human_idx >= 0 else messages
+    return any(isinstance(m, ToolMessage) and getattr(m, "name", None) == "search_bank_knowledge_base" for m in tail)
+
+
+def _rag_result_from_tool_messages(messages: Sequence[BaseMessage]) -> Optional[dict]:
+    last_human_idx = -1
+    for i, m in enumerate(messages):
+        if isinstance(m, HumanMessage):
+            last_human_idx = i
+    tail = messages[last_human_idx + 1 :] if last_human_idx >= 0 else messages
+    rag_msgs = [m for m in tail if isinstance(m, ToolMessage) and getattr(m, "name", None) == "search_bank_knowledge_base"]
+    if not rag_msgs:
+        return None
+    raw = str(rag_msgs[-1].content or "")
+    inner = re.sub(r"^<tool_data[^>]*>|</tool_data>$", "", raw).strip()
+    date_match = re.search(r"\(\s*bank\s+policy\s+as\s+of\s+([0-9]{4}-[0-9]{2}-[0-9]{2})\s*\)", inner, re.IGNORECASE)
+    last_updated = date_match.group(1) if date_match else None
+    body = re.sub(r"\(\s*bank\s+policy\s+as\s+of\s+[0-9]{4}-[0-9]{2}-[0-9]{2}\s*\)", "", inner, flags=re.IGNORECASE).strip()
+    chunk_matches = re.findall(r"\[([^\]]+)\]\n(.*?)(?=(?:\n\n\[[^\]]+\]\n)|\Z)", body, flags=re.DOTALL)
+    if chunk_matches:
+        chunks = [
+            {"title": t.strip(), "text": txt.strip(), "last_updated": last_updated}
+            for t, txt in chunk_matches
+        ]
+        note = format_policy_date_note(last_updated)
+        return {
+            "found": True,
+            "chunks": chunks,
+            "last_updated": last_updated,
+            "top_chunk_answer": f"{chunks[0]['text']} {note}".strip(),
+        }
+    return {"found": False, "chunks": [], "answer": body}
+
+
 def support_agent_node(state: AgentState):
     messages = state["messages"]
     db_user_name = sanitize_display_name(state.get("db_user_name", ""))
     lang_name = resolve_effective_language(messages, state.get("language_name", "English"))
-    
+    effective_lang_code = "hi-in" if lang_name == "Hindi" else ("mr-in" if lang_name == "Marathi" else "en-in")
+
     system_instruction = (
         f"You are the General Customer Support Agent for 'NidhiVani AI'. "
         f"You are assisting logged in user '{db_user_name}'.\n\n"
@@ -557,21 +621,57 @@ def support_agent_node(state: AgentState):
         f"CRITICAL MULTILINGUAL MANDATE:\n"
         f"- Target Response Language: {lang_name}\n"
         f"- You MUST respond to the user STRICTLY and 100% in {lang_name} using the native {('Devanagari' if lang_name in ['Hindi', 'Marathi'] else 'Latin')} script.\n"
-        f"- Even if the tool ('search_bank_knowledge_base') returns facts in English, you MUST translate and explain the facts in {lang_name}.\n"
+        f"- Even if the tool ('search_bank_knowledge_base') returns facts in English, you MUST explain the facts in {lang_name}.\n"
         f"- DO NOT output English sentences if the target language is Hindi or Marathi.\n\n"
+        f"STRICT GROUNDING & ACCURACY RULES:\n"
+        f"1. ALWAYS call 'search_bank_knowledge_base' first for any question about bank policies, interest rates, loans, charges, limits, branch addresses, IFSC codes, timings, KYC, fraud, or customer support.\n"
+        f"2. Answer ONLY using facts explicitly stated in the retrieved chunks returned by 'search_bank_knowledge_base'.\n"
+        f"3. Quote all numbers, percentages, ₹ amounts, PIN/IFSC codes, helpline/phone numbers, and branch timings EXACTLY as written in the retrieved chunks (keep numerals in standard ASCII 0-9 format, e.g. '7.30%', '1930', '₹10,000').\n"
+        f"4. NEVER use outside knowledge or guess any rates, fees, phone numbers, URLs, or limits.\n"
+        f"5. If the retrieved chunks do not answer the question or the tool reports no policy found, respond ONLY with the fallback message from the tool.\n"
+        f"6. End every policy answer with '(Bank policy as of YYYY-MM-DD)' using the exact date from the tool output.\n\n"
         f"OPERATIONAL INSTRUCTIONS:\n"
-        f"Use the 'search_bank_knowledge_base' tool to look up official bank interest rates, loan rates, branch addresses, IFSC codes, operating hours, KYC documents, and fraud reporting policies. Ground your answers strictly on the tool's output. "
-        f"Note that NidhiVani AI does NOT offer any physical debit cards, credit cards, or card-related services. If the user asks about cards, politely inform them that NidhiVani AI is a digital branch and does not issue physical cards. "
         f"You do not have access to private account balances or transfers, so you cannot transfer money. "
-        f"If the user asks for account balances or transfers, kindly let them know they should ask the Account Specialist. "
-        f"Keep your responses friendly, polite, and very short (1-2 sentences), optimized for voice text-to-speech."
+        f"If the user asks for their own personal account balances or transfers, kindly let them know they should ask the Account Specialist. "
+        f"Keep your responses concise, accurate, and polite."
     )
-    
+
     formatted_messages = [SystemMessage(content=system_instruction)] + list(messages)
     response = _invoke_llm_with_timing(support_llm_with_tools, formatted_messages, "support")
     if hasattr(response, "usage_metadata"):
         log_token_usage("Support Specialist Agent", response.usage_metadata)
-    
+
+    # Programmatic grounding post-check + policy-date suffix once the agent produces a final answer
+    has_tool_calls = bool(getattr(response, "tool_calls", None))
+    if not has_tool_calls and _current_turn_used_rag(messages):
+        box = last_rag_result_box_var.get()
+        rag_res = box.get("result") if isinstance(box, dict) and "result" in box else _rag_result_from_tool_messages(messages)
+        if isinstance(rag_res, dict):
+            answer_text = _extract_ai_text(response).strip()
+            chunks = rag_res.get("chunks") or []
+            det_lang = rag_res.get("detected_language") or effective_lang_code
+
+            if rag_res.get("found") and chunks:
+                verified_text, grounded_ok = verify_answer_grounding(
+                    answer_text,
+                    chunks,
+                    language=det_lang,
+                    fallback_answer=rag_res.get("top_chunk_answer"),
+                )
+                date_note = format_policy_date_note(rag_res.get("last_updated"))
+                if not re.search(r"\(\s*bank\s+policy\s+as\s+of\s+[0-9]{4}-[0-9]{2}-[0-9]{2}\s*\)", verified_text, re.IGNORECASE):
+                    verified_text = f"{verified_text.rstrip()} {date_note}".strip()
+                response = AIMessage(content=verified_text, response_metadata=getattr(response, "response_metadata", {}) or {})
+            else:
+                verified_text, grounded_ok = verify_answer_grounding(
+                    answer_text,
+                    [],
+                    language=det_lang,
+                    fallback_answer=rag_res.get("answer"),
+                )
+                if not grounded_ok or rag_res.get("category") == "security_guardrail":
+                    response = AIMessage(content=rag_res.get("answer") or verified_text, response_metadata=getattr(response, "response_metadata", {}) or {})
+
     return {
         "messages": [response],
         "active_agent_name": "Support Specialist"

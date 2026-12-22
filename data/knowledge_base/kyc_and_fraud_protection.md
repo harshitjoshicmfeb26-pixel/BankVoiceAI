@@ -27,3 +27,5 @@
 ## 3. Cards & Digital Channel Clarifications
 * **Debit & Credit Cards**: NidhiVani AI operates as an ultra-modern, digital-first conversational branch. NidhiVani AI **does not issue physical plastic debit or credit cards**. All transactions are authorized via biometrics, UPI rails, or secure online transfers.
 * **Phishing & Credential Safety**: Bank representatives will **NEVER** ask for your MPIN, one-time passwords (OTP), login passwords, or biometric passphrase. Never share your 4-digit MPIN with anyone.
+
+Last updated: 2026-12-22

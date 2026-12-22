@@ -143,6 +143,12 @@ def init_db():
             with engine.connect() as conn:
                 conn.execute(text("ALTER TABLE transaction ADD COLUMN auth_method VARCHAR(32) DEFAULT NULL"))
                 conn.commit()
+
+        kb_columns = [col['name'] for col in inspector.get_columns('bank_knowledge_chunk')]
+        if 'last_updated' not in kb_columns:
+            with engine.connect() as conn:
+                conn.execute(text("ALTER TABLE bank_knowledge_chunk ADD COLUMN last_updated VARCHAR(32) DEFAULT NULL"))
+                conn.commit()
                 
         # Synchronize PostgreSQL auto-increment sequence for transactions and create append-only audit_event table
         if engine.dialect.name == "postgresql":
