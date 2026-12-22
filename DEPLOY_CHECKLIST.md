@@ -213,6 +213,23 @@ Runbook for the single future AWS EC2 deployment after all planned phases are me
   - Send `"what is my balance"`, `"show my last 5 transactions"`, and `"send 200 to alice"` -> confirm logs show `Chat fast_path=hit` with `0` LLM calls and sub-100ms server latency; send `"branch timings"` or `"what are the FD interest rates"` -> confirm normal LLM + RAG flow works cleanly.
   - Code rollback: `git checkout v12-before-7b` and rebuild `app` (`docker compose --env-file .env.aws up -d --build`) — no database changes to revert vs Phase 7A.
 
+### Phase 7E (`v13-before-7e..phase-7-quality`) — Password/MPIN Strength & Private Voice Mode
+- **New / updated environment variable NAMES and code defaults:**
+  - `PASSWORD_BREACH_CHECK` — default `off` (`off` | `hibp`; `password_policy.py`; when `hibp`, checks SHA-1 5-char prefix against Have I Been Pwned range API with a 2s timeout and fails open on unreachable with one warning)
+  - Note: `.env.aws.template` adds `PASSWORD_BREACH_CHECK=`.
+- **Automatic `init_db()` schema migrations:**
+  - None.
+- **`deploy/` changes & service reloads:**
+  - None (`data/security/common_passwords.txt` is bundled inside the repo image; rebuild/restart `app` with `docker compose --env-file .env.aws up -d --build`).
+- **Dependencies / new datasets:**
+  - Bundled `data/security/common_passwords.txt` (MIT-licensed SecLists top 10,000 list, documented in `THIRD_PARTY_MODELS.md`). No external downloads required at deploy time.
+- **One-off scripts / data migrations (in order):**
+  - None (existing users and seeded demo accounts keep working without forced password/MPIN changes).
+- **Phase-specific smoke tests & rollback:**
+  - Registration and Forgot Password reject common passwords (`"password123"`), sequences (`"12345678"`), and name/username substrings with friendly messages; weak MPINs (`"0000"`, `"1234"`, `"1212"`) are rejected on registration while strong passphrases/MPINs succeed.
+  - Chat balance/transaction replies return `speech_text="Here are your details on the screen."` (and en/hi/mr equivalents) while spoken playback hides amounts unless **Settings → Read amounts aloud** is turned ON.
+  - Code rollback: `git checkout v13-before-7e` and rebuild `app` (`docker compose --env-file .env.aws up -d --build`) — no database changes in Phase 7E.
+
 ---
 
 ## 3. Phase 4 Data Steps (Run in Exact Order)

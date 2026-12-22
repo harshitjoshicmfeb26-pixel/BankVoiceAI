@@ -203,9 +203,9 @@ def test_answer_lock_and_mpin_lock_are_independent(client):
     assert lock_mpin.status_code == 423
 
     # Password reset for bob with correct security answer still succeeds despite MPIN lock
-    reset_bob = _reset_password(client, "bob", "New York", "BobNewPass9")
+    reset_bob = _reset_password(client, "bob", "New York", "maple-river-849")
     assert reset_bob.status_code == 200
-    assert _login(client, "bob", "BobNewPass9").status_code == 200
+    assert _login(client, "bob", "maple-river-849").status_code == 200
 
 
 def test_wrong_answers_on_reset_voice_and_face_share_counter(client):
@@ -244,9 +244,9 @@ def test_new_password_min_length_enforced_after_answer_verification(client):
     assert _login(client, "alice", "password123").status_code == 200
 
     # Valid password (>= 8 chars) resets password and allows login
-    valid_resp = _reset_password(client, "alice", "Spot", "12345678")
+    valid_resp = _reset_password(client, "alice", "Spot", "maple-river-849")
     assert valid_resp.status_code == 200
-    assert _login(client, "alice", "12345678").status_code == 200
+    assert _login(client, "alice", "maple-river-849").status_code == 200
     assert _login(client, "alice", "password123").status_code == 401
 
 

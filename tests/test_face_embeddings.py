@@ -51,10 +51,10 @@ def test_register_and_reset_face_store_128_embedding_and_clear_photo(client, mon
         "/api/register",
         json={
             "username": "embeduser1",
-            "password": "password123",
+            "password": "maple-river-849",
             "name": "Embed User",
             "voice_passphrase": "my voice phrase test",
-            "mpin": "1234",
+            "mpin": "4825",
             "security_question": "Pet name?",
             "security_answer": "Rex",
             "face_image_base64": face_b64,
@@ -191,16 +191,16 @@ def test_no_endpoint_exposes_face_fields(client, monkeypatch):
         "/api/register",
         json={
             "username": "leakcheckuser",
-            "password": "password123",
+            "password": "maple-river-849",
             "name": "Leak Check User",
             "voice_passphrase": "my voice phrase test",
-            "mpin": "1234",
+            "mpin": "4825",
             "security_question": "Pet name?",
             "security_answer": "Rex",
             "face_image_base64": face_b64,
         },
     )
-    login = client.post("/api/login", json={"username": "leakcheckuser", "password": "password123"})
+    login = client.post("/api/login", json={"username": "leakcheckuser", "password": "maple-river-849"})
     token = login.json()["token"]
     face_login = client.post("/api/face-login", json={"username": "leakcheckuser", "frames": [face_b64]})
     state = client.get(

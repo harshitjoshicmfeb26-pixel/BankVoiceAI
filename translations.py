@@ -91,6 +91,56 @@ def get_translated_message(key: str, lang: str, **kwargs) -> str:
             "en-in": "Here are the last {count} transactions in your history:\n\n| Date | Description | Category | Type | Amount |\n| :--- | :--- | :--- | :--- | :--- |\n",
             "hi-in": "आपके इतिहास में पिछले {count} लेन-देन यहाँ हैं:\n\n| दिनांक | विवरण | श्रेणी | प्रकार | राशि |\n| :--- | :--- | :--- | :--- | :--- |\n",
             "mr-in": "तुमच्या इतिहासातील शेवटचे {count} व्यवहार येथे आहेत:\n\n| तारीख | तपशील | श्रेणी | प्रकार | रक्कम |\n| :--- | :--- | :--- | :--- | :--- |\n"
+        },
+        "speech_details_cue": {
+            "en-in": "Here are your details on the screen.",
+            "hi-in": "आपकी जानकारी स्क्रीन पर है।",
+            "mr-in": "तुमची माहिती स्क्रीनवर आहे."
+        },
+        "pw_too_short": {
+            "en-in": "Use at least 8 characters.",
+            "hi-in": "कम से कम 8 अक्षर उपयोग करें।",
+            "mr-in": "किमान 8 अक्षरे वापरा."
+        },
+        "pw_too_long": {
+            "en-in": "Password must be 128 characters or fewer.",
+            "hi-in": "पासवर्ड 128 अक्षरों या उससे कम का होना चाहिए।",
+            "mr-in": "पासवर्ड 128 अक्षरे किंवा त्यापेक्षा कमी असावा."
+        },
+        "pw_too_common": {
+            "en-in": "This password is too common. Please choose a stronger one.",
+            "hi-in": "यह पासवर्ड बहुत आम है। कृपया अधिक मजबूत पासवर्ड चुनें।",
+            "mr-in": "हा पासवर्ड खूप सामान्य आहे. कृपया अधिक मजबूत पासवर्ड निवडा."
+        },
+        "pw_contains_identity": {
+            "en-in": "Don't use your name or username in your password.",
+            "hi-in": "अपने पासवर्ड में अपना नाम या उपयोगकर्ता नाम न डालें।",
+            "mr-in": "तुमच्या पासवर्डमध्ये तुमचे नाव किंवा वापरकर्ता नाव वापरू नका."
+        },
+        "pw_contains_context": {
+            "en-in": "Avoid using words like 'nidhivani', 'bank', or 'password'.",
+            "hi-in": "अपने पासवर्ड में 'nidhivani', 'bank', या 'password' जैसे शब्दों का उपयोग न करें।",
+            "mr-in": "तुमच्या पासवर्डमध्ये 'nidhivani', 'bank', किंवा 'password' सारखे शब्द वापरू नका."
+        },
+        "pw_simple_pattern": {
+            "en-in": "Avoid simple repeated characters or sequences like aaaaaaaa or 12345678.",
+            "hi-in": "एक ही अक्षर को दोहराने या 12345678 जैसे आसान क्रम का उपयोग करने से बचें।",
+            "mr-in": "एकाच अक्षराची पुनरावृत्ती किंवा 12345678 सारखा सोपा क्रम वापरणे टाळा."
+        },
+        "pw_breached": {
+            "en-in": "This password appeared in a known data breach. Please choose a different one.",
+            "hi-in": "यह पासवर्ड पहले किसी डेटा ब्रीच में सामने आ चुका है। कृपया कोई दूसरा चुनें।",
+            "mr-in": "हा पासवर्ड आधीच्या डेटा लीकमध्ये आढळला आहे. कृपया वेगळा पासवर्ड निवडा."
+        },
+        "mpin_invalid_format": {
+            "en-in": "MPIN must be a 4-digit number.",
+            "hi-in": "एमपीआईएन 4 अंकों की संख्या होनी चाहिए।",
+            "mr-in": "एमपीआयएन हा 4 अंकी क्रमांक असावा."
+        },
+        "mpin_too_weak": {
+            "en-in": "Choose a stronger 4-digit MPIN (avoid repeated, sequential, or very common PINs).",
+            "hi-in": "अधिक सुरक्षित 4-अंकीय एमपीआईएन चुनें (दोहराए जाने वाले, क्रमिक या आम पिन से बचें)।",
+            "mr-in": "अधिक मजबूत 4-अंकी एमपीआयएन निवडा (समान, क्रमिक किंवा सामान्य पिन टाळा)."
         }
     }
     

@@ -21,6 +21,7 @@ class RegisterRequest(BaseModel):
     security_question: Optional[str] = None
     security_answer: Optional[str] = None
     face_image_base64: Optional[str] = None
+    language: Optional[str] = "en-in"
 
 class FaceLoginRequest(BaseModel):
     username: str
@@ -43,6 +44,7 @@ class ResetPasswordRequest(BaseModel):
     username: str
     security_answer: str
     new_password: str
+    language: Optional[str] = "en-in"
 
 class DirectPaymentRequest(BaseModel):
     username: str

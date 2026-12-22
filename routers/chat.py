@@ -222,13 +222,61 @@ def add_to_history(username: str, user_message: str, assistant_response: str):
     )
 
 
+_SPEECH_MONEY_RE = re.compile(
+    r"(?:₹\s*[\d,]+|(?:^|[\s:(])[-+]?\s*(?:rs\.?|inr)\s*[\d,]+|[\d,]+(?:\.\d+)?\s*(?:rupees?|rupaye|inr|रुपये|रुपए)\b)",
+    re.IGNORECASE,
+)
+_SPEECH_BALANCE_OR_PRINCIPAL_RE = re.compile(
+    r"(?:\b(?:savings\s+account|checking\s+account|current\s+account|balance|balances|principal)\b|बैलेंस|शिल्लक|शेष\s+राशि|मुद्दल|मूलधन)",
+    re.IGNORECASE,
+)
+_MD_TABLE_SEP_RE = re.compile(r"^\s*\|[\s:\-|]+\|\s*$", re.MULTILINE)
+_MD_TABLE_ROW_RE = re.compile(r"^\s*\|.*\|\s*$", re.MULTILINE)
+
+
+def build_speech_text(
+    response_text: str,
+    effective_language: str,
+    *,
+    queried_transactions=None,
+) -> str:
+    """
+    Build spoken output for /api/chat (Private Voice Mode):
+    never speak money amounts, balances, transaction tables, or FD principals aloud;
+    return a short screen cue instead, otherwise return the plain text without markdown tables.
+    """
+    text = response_text or ""
+    normalized = text.translate(_DEVANAGARI_DIGITS)
+
+    has_tx_rows = isinstance(queried_transactions, list) and len(queried_transactions) > 0
+    has_md_table = bool(_MD_TABLE_SEP_RE.search(text))
+    has_money = bool(_SPEECH_MONEY_RE.search(normalized))
+    has_balance_num = bool(_SPEECH_BALANCE_OR_PRINCIPAL_RE.search(normalized) and re.search(r"\d", normalized))
+
+    if has_tx_rows or has_md_table or has_money or has_balance_num:
+        return get_translated_message("speech_details_cue", effective_language)
+
+    plain = _MD_TABLE_ROW_RE.sub("", text)
+    plain = re.sub(r"[`*_#]+", "", plain)
+    return " ".join(plain.split())
+
+
+def _with_speech_text(resp: dict, effective_language: str) -> dict:
+    resp["speech_text"] = build_speech_text(
+        resp.get("response", ""),
+        effective_language,
+        queried_transactions=resp.get("queried_transactions"),
+    )
+    return resp
+
+
 def _attach_pending_metadata(resp: dict, username: str, session: Session, effective_language: str) -> dict:
     if not resp.get("pending_transfer"):
-        return resp
+        return _with_speech_text(resp, effective_language)
     store = get_state_store()
     tx_info = store.get_pending_transfer(username)
     if not tx_info:
-        return resp
+        return _with_speech_text(resp, effective_language)
     changed = False
     if "pending_id" not in tx_info:
         tx_info["pending_id"] = secrets.token_urlsafe(16)
@@ -262,7 +310,7 @@ def _attach_pending_metadata(resp: dict, username: str, session: Session, effect
     resp["face_only_cap"] = paise_to_rupees_decimal(
         int(tx_info.get("face_only_cap_paise", payment_auth.FACE_ONLY_ROLLING_CAP_PAISE))
     )
-    return resp
+    return _with_speech_text(resp, effective_language)
 
 
 def _is_pending_expired(tx_info: dict) -> bool:
@@ -384,12 +432,15 @@ async def chat_endpoint(
             expired_text = get_translated_message("transfer_expired", effective_language)
             stored_user_message = "[MPIN entered]" if expired_pin else request.message
             add_to_history(username, stored_user_message, expired_text)
-            return {
-                "response": expired_text,
-                "state": get_user_current_state(username, session),
-                "pending_transfer": False,
-                "language": effective_language,
-            }
+            return _with_speech_text(
+                {
+                    "response": expired_text,
+                    "state": get_user_current_state(username, session),
+                    "pending_transfer": False,
+                    "language": effective_language,
+                },
+                effective_language,
+            )
 
         # Check for a 4-digit MPIN BEFORE cancel words when awaiting MPIN confirmation
         if mpin_match and not transfer_info.get("pending_recipient_resolution"):
@@ -741,14 +792,17 @@ async def chat_endpoint(
     if _contains_sensitive_pin(request.message):
         reply_text = get_translated_message("never_share_pin", effective_language)
         add_to_history(username, "[message withheld: contained a PIN]", reply_text)
-        return {
-            "response": reply_text,
-            "state": get_user_current_state(username, session),
-            "pending_transfer": False,
-            "queried_transactions": None,
-            "active_agent": None,
-            "language": effective_language,
-        }
+        return _with_speech_text(
+            {
+                "response": reply_text,
+                "state": get_user_current_state(username, session),
+                "pending_transfer": False,
+                "queried_transactions": None,
+                "active_agent": None,
+                "language": effective_language,
+            },
+            effective_language,
+        )
 
     chat_start_t0 = time.perf_counter()
     old_pending = store.get_pending_transfer(username)
@@ -1002,7 +1056,7 @@ async def chat_endpoint(
                     "language": effective_language,
                 }
                 add_to_history(username, request.message, clar_resp["response"])
-                return clar_resp
+                return _with_speech_text(clar_resp, effective_language)
 
             source = "checking" if ("checking" in user_msg or "चालू" in user_msg) else "savings"
             
@@ -1063,12 +1117,15 @@ async def chat_endpoint(
                 }
                 lang_key = (effective_language or "en-in").lower().strip()
                 err_msg = err_msgs.get(lang_key if lang_key in ["hi-in", "mr-in"] else "en-in")
-                return {
-                    "response": api_error_msg + err_msg,
-                    "state": get_user_current_state(username, session),
-                    "pending_transfer": False,
-                    "language": effective_language
-                }
+                return _with_speech_text(
+                    {
+                        "response": api_error_msg + err_msg,
+                        "state": get_user_current_state(username, session),
+                        "pending_transfer": False,
+                        "language": effective_language,
+                    },
+                    effective_language,
+                )
 
             if len(matching_users) > 1:
                 # Put in pending state with resolution flag

@@ -160,9 +160,9 @@ def test_agent_system_prompts_sanitize_name_and_include_tool_data_rule(monkeypat
 
 def test_register_name_character_validation(client):
     base_payload = {
-        "password": "password123",
+        "password": "maple-river-849",
         "voice_passphrase": "my voice phrase test",
-        "mpin": "1234",
+        "mpin": "4825",
         "security_question": "Pet name?",
         "security_answer": "Rex",
     }

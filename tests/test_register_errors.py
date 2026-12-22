@@ -10,10 +10,10 @@ from sqlmodel import Session
 def _register_payload(username: str = "raceuser1"):
     return {
         "username": username,
-        "password": "password123",
+        "password": "maple-river-849",
         "name": "Race User",
         "voice_passphrase": "my voice phrase test",
-        "mpin": "1234",
+        "mpin": "4825",
         "security_question": "Pet name?",
         "security_answer": "Rex",
     }

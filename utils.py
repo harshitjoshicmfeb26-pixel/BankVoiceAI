@@ -435,15 +435,16 @@ ph = PasswordHasher()
 
 def hash_credential(plain_val: str) -> str:
     """
-    Hashes a plain text credential (password, MPIN, security answer) using Argon2id.
+    Normalises via Unicode NFKC and hashes a plain text credential using Argon2id.
     """
     if not plain_val:
         return ""
-    return ph.hash(plain_val.strip())
+    norm = unicodedata.normalize("NFKC", plain_val.strip())
+    return ph.hash(norm)
 
 def verify_credential(entered_val: str, stored_val: str, on_success_callback=None) -> bool:
     """
-    Verifies an entered plain text credential against a stored value.
+    Verifies an entered plain text credential against a stored value (NFKC-normalised).
     Supports auto-migration from legacy plaintext values.
     
     If verification succeeds and the stored value is legacy plaintext, 
@@ -452,7 +453,7 @@ def verify_credential(entered_val: str, stored_val: str, on_success_callback=Non
     if not entered_val or not stored_val:
         return False
         
-    entered_clean = entered_val.strip()
+    entered_clean = unicodedata.normalize("NFKC", entered_val.strip())
     stored_clean = stored_val.strip()
     
     # 1. Check if the stored value is an Argon2id hash

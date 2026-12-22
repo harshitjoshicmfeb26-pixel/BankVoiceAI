@@ -26,6 +26,7 @@ from face_verification import (
 )
 from models import UserTable, TransactionTable
 from assistant import client
+from password_policy import PasswordPolicyError, validate_mpin, validate_password
 from rate_limit import (
     FACE_LOGIN_RATE_LIMIT_MAX,
     FACE_LOGIN_RATE_LIMIT_WINDOW_SECONDS,
@@ -198,9 +199,21 @@ async def register_endpoint(request: RegisterRequest, session: Session = Depends
             detail="Name may only contain letters, spaces, dots, apostrophes, and hyphens.",
         )
     
-    # Validate MPIN is exactly 4 digits
-    if not request.mpin or not re.match(r"^\d{4}$", request.mpin):
-        raise HTTPException(status_code=400, detail="MPIN must be exactly a 4-digit number.")
+    # Validate password & MPIN policy (NIST-style checks; never log rejected values)
+    auth_lang = request.language or "en-in"
+    try:
+        validated_password = validate_password(
+            request.password,
+            username=username,
+            display_name=request.name,
+            language=auth_lang,
+        )
+        validated_mpin = validate_mpin(
+            request.mpin,
+            language=auth_lang,
+        )
+    except PasswordPolicyError as exc:
+        raise HTTPException(status_code=400, detail=exc.message)
         
     if not request.security_question or not request.security_question.strip():
         raise HTTPException(status_code=400, detail="Security question is required.")
@@ -228,10 +241,10 @@ async def register_endpoint(request: RegisterRequest, session: Session = Depends
     try:
         new_user = UserTable(
             username=username,
-            password=hash_credential(request.password),
+            password=hash_credential(validated_password),
             name=request.name,
             voice_passphrase=request.voice_passphrase,
-            mpin=hash_credential(request.mpin),
+            mpin=hash_credential(validated_mpin),
             savings_balance_paise=initial_savings_paise,
             checking_balance_paise=initial_checking_paise,
             security_question=request.security_question.strip(),
@@ -451,10 +464,17 @@ async def reset_password_endpoint(
         on_success_callback=lambda h: _persist_migrated_credential(session, user, "security_answer", h),
     )
 
-    if not request.new_password or len(request.new_password.strip()) < 8:
-        raise HTTPException(status_code=400, detail="New password must be at least 8 characters long.")
+    try:
+        validated_new_password = validate_password(
+            request.new_password,
+            username=username,
+            display_name=user.name,
+            language=request.language or "en-in",
+        )
+    except PasswordPolicyError as exc:
+        raise HTTPException(status_code=400, detail=exc.message)
 
-    user.password = hash_credential(request.new_password)
+    user.password = hash_credential(validated_new_password)
     session.add(user)
     session.commit()
 

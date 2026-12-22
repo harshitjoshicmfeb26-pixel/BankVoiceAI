@@ -410,7 +410,7 @@ def test_audit_records_all_transfer_reset_auth_and_lockout_events(client, monkey
     ).status_code == 200
     assert client.post(
         "/api/forgot-password/reset",
-        json={"username": "alice", "security_answer": "Spot", "new_password": "newpassword123"},
+        json={"username": "alice", "security_answer": "Spot", "new_password": "maple-river-849"},
     ).status_code == 200
 
     # Trigger lockout_started with 5 wrong MPINs

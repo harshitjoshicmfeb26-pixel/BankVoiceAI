@@ -1151,6 +1151,50 @@ body {
     text-align: left;
 }
 
+.password-input-container {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    width: 100%;
+}
+
+.password-input-container input {
+    flex: 1;
+}
+
+.password-toggle-btn {
+    background: #f1f5f9;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    width: 40px;
+    height: 40px;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    color: var(--text-secondary);
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: all 0.2s ease;
+}
+
+.password-toggle-btn:hover {
+    color: var(--primary-blue);
+    border-color: var(--primary-blue);
+    background: #e2e8f0;
+}
+
+.auth-error-msg {
+    margin: 0.5rem 0 0.25rem;
+    padding: 0.55rem 0.75rem;
+    border-radius: 8px;
+    border: 1px solid #fecaca;
+    background: #fef2f2;
+    color: #b91c1c;
+    font-size: 0.82rem;
+    font-weight: 500;
+    text-align: left;
+}
+
 /* MPIN Entry Wrapper */
 .mpin-input-wrapper {
     background: #f8fafc;
