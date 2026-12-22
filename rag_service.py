@@ -171,7 +171,16 @@ KNOWLEDGE_CHUNKS = [
         "content_en": "NidhiVani AI is a digital-first voice branch and does not issue physical plastic debit or credit cards. Bank officials will NEVER ask for your 4-digit MPIN, password, passwords, or OTP. Never share your MPIN or passwords with anyone.",
         "content_hi": "निधिवानी एआई एक आधुनिक डिजिटल शाखा है और यह कोई भौतिक प्लास्टिक डेबिट या क्रेडिट कार्ड जारी नहीं करती है। बैंक कर्मचारी आपसे कभी भी आपका 4-अंकीय MPIN, पासवर्ड (password) या OTP नहीं पूछेंगे। अपना MPIN या पासवर्ड किसी के साथ साझा न करें।",
         "content_mr": "निधिवानी एआय ही डिजिटल-प्रथम शाखा असून ती कोणतेही प्लास्टिक डेबिट किंवा क्रेडिट कार्ड देत नाही. बँकेचे अधिकारी कधीही तुमचा 4-अंकी MPIN, पासवर्ड (password) किंवा OTP विचारत नाहीत. तुमचा MPIN किंवा पासवर्ड कोणालाही सांगू नका.",
-        "keywords": "debit card credit card atm card plastic card mpin safety otp डेबिट कार्ड क्रेडिट कार्ड एटीएम कार्ड प्लास्टिक कार्ड पिन ओटीपी सुरक्षितता"
+        "keywords": "debit card credit card atm card plastic card pin passwords mpin credentials safety otp never ask डेबिट कार्ड क्रेडिट कार्ड एटीएम कार्ड प्लास्टिक कार्ड पिन पासवर्ड ओटीपी सुरक्षितता"
+    },
+    {
+        "doc_id": "kyc_and_fraud_protection",
+        "category": "compliance",
+        "title": "Login, Password & MPIN Help",
+        "content_en": "You can sign in with your password, Face Login, or Voice Login. To reset a forgotten password, click Forgot Password? on the login screen (or Reset Password when signed in), answer your security question, and choose a new password of 8 to 128 characters avoiding common passwords, sequences, or your name/username. After logging in, use Reset Voice Phrase or Enroll/Reset Face Scan with your security answer and 4-digit MPIN. Bank staff will NEVER ask for your password, MPIN, or OTP by phone or chat.",
+        "content_hi": "आप पासवर्ड, फेस लॉगिन (Face Login), या वॉयस लॉगिन (Voice Login) से साइन इन कर सकते हैं। भूला हुआ पासवर्ड बदलने के लिए लॉगिन स्क्रीन पर 'Forgot Password?' (या लॉगिन के बाद 'Reset Password') चुनें, अपने सुरक्षा प्रश्न का उत्तर दें, और 8 से 128 अक्षरों का नया मजबूत पासवर्ड सेट करें। लॉगिन के बाद आप सुरक्षा उत्तर और 4-अंकीय MPIN के जरिए वॉयस फ्रेज या फेस स्कैन भी रीसेट कर सकते हैं। बैंक कर्मचारी कभी भी फोन या चैट पर आपका पासवर्ड, MPIN या OTP नहीं मांगते।",
+        "content_mr": "तुम्ही पासवर्ड, फेस लॉगिन (Face Login), किंवा व्हॉइस लॉगिन (Voice Login) वापरून साइन इन करू शकता. विसरलेला पासवर्ड बदलण्यासाठी लॉगिन स्क्रीनवरील 'Forgot Password?' (किंवा लॉगिननंतर 'Reset Password') निवडा, तुमच्या सुरक्षा प्रश्नाचे उत्तर द्या, आणि 8 ते 128 अक्षरांचा नवीन मजबूत पासवर्ड सेट करा. लॉगिननंतर तुम्ही सुरक्षा उत्तर आणि 4-अंकी MPIN वापरून व्हॉइस फ्रेज किंवा फेस स्कॅन रीसेट करू शकता. बँकेचे कर्मचारी फोन किंवा चॅटवर कधीही तुमचा पासवर्ड, MPIN किंवा OTP विचारत नाहीत.",
+        "keywords": "forgot password reset password internet banking password login face login voice login reset voice phrase reset face scan पासवर्ड रीसेट भूला पासवर्ड कसा रीसेट विसरलेला पासवर्ड"
     },
 
     # --- Branches & Contacts (Granular Chunks) ---
@@ -606,7 +615,7 @@ def verify_answer_grounding(
 
 
 def init_knowledge_base(force: bool = False):
-    """Ensure the bank_knowledge_chunk table is created and seeded with 18 authoritative chunks + dense pgvector embeddings."""
+    """Ensure the bank_knowledge_chunk table is created and seeded with authoritative chunks + dense pgvector embeddings."""
     from sqlmodel import SQLModel
     SQLModel.metadata.create_all(engine)
     with Session(engine) as session:
@@ -623,6 +632,7 @@ def init_knowledge_base(force: bool = False):
                     or row.content_en != c_data["content_en"]
                     or row.content_hi != c_data["content_hi"]
                     or row.content_mr != c_data["content_mr"]
+                    or row.keywords != c_data["keywords"]
                     or row.last_updated != expected_date
                 ):
                     needs_reseed = True
@@ -723,6 +733,7 @@ def search_knowledge_base(query: str, language: str = "en-in", top_k: Optional[i
         "what", "is", "your", "the", "are", "tell", "me", "about", "how", "much", "many", "can", "you", "i", "do",
         "in", "on", "at", "to", "for", "from", "today", "now", "it", "this", "that", "there", "here", "a", "an",
         "and", "or", "of", "with", "by", "as", "be", "was", "were", "please", "give", "right", "want", "know", "new",
+        "need", "should", "could", "would", "change",
         "क्या", "है", "आपका", "मुझे", "बताओ", "की", "का", "के", "में", "पर", "होता", "होती", "होते", "से", "तो",
         "काय", "आहे", "तुमचे", "मला", "सांगा", "चे", "ची", "च्या", "मध्ये", "वर", "आहेत", "होते", "ना",
         "kya", "hai", "hain", "ho", "ka", "ki", "ke", "ko", "se", "mein", "main", "par", "batao", "bataiye",

@@ -274,3 +274,120 @@ def test_fd_senior_citizen_rates_and_voice_face_rules_explicit_in_all_languages(
     assert "₹5,000" in voice_res["answer"]
     assert "₹10,000" in voice_res["answer"]
     assert "MPIN" in voice_res["answer"]
+
+
+# ---------------------------------------------------------------------------
+# 5. Phase 7 wrap-up tests (routing, friendly LLM fallback, login help chunk)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    "policy_query",
+    [
+        "What is the monthly average balance requirement?",
+        "How can I get my last 6 months statement in PDF / by email?",
+        "What is the email statement and minimum balance policy?",
+        "मला खात्याचे पीडीएफ स्टेटमेंट ईमेलवर मिळेल का?",
+        "न्यूनतम औसत तिमाही बैलेंस क्या है?",
+    ],
+)
+def test_routing_policy_balance_and_pdf_statement_go_to_support(policy_query):
+    from langchain_core.messages import HumanMessage
+
+    route = agents_graph.classify_intent_heuristically([HumanMessage(content=policy_query)])
+    assert route == "support"
+
+
+@pytest.mark.parametrize(
+    "personal_query",
+    [
+        "what is my balance",
+        "show my statement",
+        "show my last 5 transactions",
+    ],
+)
+def test_routing_personal_balance_and_statement_stay_account(personal_query):
+    from langchain_core.messages import HumanMessage
+
+    route = agents_graph.classify_intent_heuristically([HumanMessage(content=personal_query)])
+    assert route == "account"
+
+
+def test_fast_path_personal_requests_unaffected_without_gemini(client, monkeypatch):
+    monkeypatch.setattr(chat_router, "client", None)
+    token = _login_alice(client)
+
+    r_bal = client.post(
+        "/api/chat",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"username": "alice", "message": "what is my balance", "language": "en-in"},
+    )
+    assert r_bal.status_code == 200
+    assert r_bal.json()["active_agent"] == "Account Specialist (fast)"
+    assert "5420.50" in r_bal.json()["response"]
+
+    r_tx = client.post(
+        "/api/chat",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"username": "alice", "message": "show my last 5 transactions", "language": "en-in"},
+    )
+    assert r_tx.status_code == 200
+    assert r_tx.json()["active_agent"] == "Account Specialist (fast)"
+
+
+def test_no_setup_message_when_gemini_fails_or_key_missing(client, monkeypatch, caplog):
+    import httpx
+    from translations import get_translated_message
+
+    token = _login_alice(client)
+
+    def fail_timeout(*_args, **_kwargs):
+        raise httpx.ReadTimeout("timed out")
+
+    # 1. Key IS configured (client != None) and Gemini fails -> friendly localized message, no setup hint
+    monkeypatch.setattr(chat_router, "client", object())
+    monkeypatch.setattr(chat_router.agents_graph, "invoke", fail_timeout)
+
+    for lang in ("en-in", "hi-in", "mr-in"):
+        r = client.post(
+            "/api/chat",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"username": "alice", "message": "tell me something random", "language": lang},
+        )
+        assert r.status_code == 200
+        body = r.json()["response"]
+        assert "GEMINI_API_KEY" not in body
+        assert "[Simulation Mode]" not in body
+        assert body == get_translated_message("llm_unavailable", lang)
+
+    # 2. Key truly missing (client is None) -> setup hint only in server logs, never in user reply
+    monkeypatch.setattr(chat_router, "client", None)
+    with caplog.at_level(logging.INFO):
+        r_nokey = client.post(
+            "/api/chat",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"username": "alice", "message": "tell me something random", "language": "en-in"},
+        )
+    assert r_nokey.status_code == 200
+    assert "GEMINI_API_KEY" not in r_nokey.json()["response"]
+    assert "[Simulation Mode]" not in r_nokey.json()["response"]
+    assert any("GEMINI_API_KEY" in rec.getMessage() for rec in caplog.records)
+
+
+@pytest.mark.parametrize(
+    "query,lang,expected_part",
+    [
+        ("how do I reset my internet banking password", "en-in", "Forgot Password?"),
+        ("forgot my password", "en-in", "8 to 128"),
+        ("अपना पासवर्ड कैसे रीसेट करें", "hi-in", "सुरक्षा प्रश्न"),
+        ("माझा पासवर्ड कसा रीसेट करू?", "mr-in", "सुरक्षा प्रश्नाचे"),
+    ],
+)
+def test_login_password_and_mpin_help_chunk_retrieval(query, lang, expected_part, monkeypatch):
+    rag_service.init_knowledge_base()
+    monkeypatch.setattr(rag_service, "compute_embedding", lambda _text: None)
+
+    res = rag_service.search_knowledge_base(query, lang)
+    assert res["found"] is True
+    assert "Login, Password & MPIN Help" in [c["title"] for c in res["chunks"]]
+    assert expected_part in res["answer"]
+    assert "(Bank policy as of " in res["answer"]

@@ -980,7 +980,7 @@ async def chat_endpoint(
             )
         except _API_FALLBACK_EXCEPTIONS as e:
             fallback_to_simulation = True
-            logging.warning("Gemini API failure, falling back to simulation mode: %s", e)
+            logging.warning("Gemini API failure, falling back cleanly without LLM: %s", e)
             api_error_msg = ""
         except Exception:
             logging.exception("Unexpected error during chat agent execution for user %s", username)
@@ -999,6 +999,8 @@ async def chat_endpoint(
             )
 
     if not client or fallback_to_simulation:
+        if not client and not fallback_to_simulation:
+            logging.info("GEMINI_API_KEY is not configured; using offline simulation handler (configure GEMINI_API_KEY to enable Gemini LLM).")
         sim_agent = None
         sim_clarification = None
         user_msg = request.message.lower()
@@ -1301,7 +1303,10 @@ async def chat_endpoint(
                     response_text = api_error_msg + get_simulation_message("no_fds", effective_language)
                 sim_agent = "Simulation (Fixed Deposit Specialist)"
             else:
-                response_text = api_error_msg + get_simulation_message("default_welcome", effective_language, name=db_user.name)
+                if fallback_to_simulation:
+                    response_text = get_translated_message("llm_unavailable", effective_language)
+                else:
+                    response_text = api_error_msg + get_simulation_message("default_welcome", effective_language, name=db_user.name)
                 sim_agent = "Simulation (Support Specialist)"
             
         is_tx_query = "transaction" in user_msg or "history" in user_msg or "statement" in user_msg or "लेन" in user_msg or "इतिहास" in user_msg or "व्यवहार" in user_msg

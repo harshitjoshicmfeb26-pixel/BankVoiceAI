@@ -345,12 +345,22 @@ def classify_intent_heuristically(messages: list) -> str:
         "closing hours", "customer care", "customer support", "loan rates",
         "loan details", "interest rates", "interest rate", "credit card", "debit card",
         "rate of interest", "fd rate", "fd rates", "fixed deposit rate", "fixed deposit rates",
-        "open fd", "open new fd", "new fd", "open fixed deposit", "minimum balance",
-        "minimum average balance", "mab", "premature withdrawal", "cyber fraud",
+        "open fd", "open new fd", "new fd", "open fixed deposit",
+        "minimum balance", "minimum average balance", "average balance",
+        "balance requirement", "monthly average", "mab", "aqb",
+        "statement in pdf", "email statement", "statement by email", "pdf statement",
+        "premature withdrawal", "cyber fraud",
         "unauthorized transaction", "imps limit", "neft limit", "rtgs limit", "daily limit",
         "voice limit", "voice transfer limit", "voice transfer cap", "transfer limit", "transfer cap",
+        "न्यूनतम औसत", "औसत तिमाही बैलेंस", "किमान सरासरी", "सरासरी शिल्लक",
+        "पीडीएफ स्टेटमेंट", "ईमेल पर", "ईमेलवर",
+        "forgot password", "reset password", "reset my password",
     ]
     if any(phrase in msg_clean for phrase in support_phrases):
+        return "support"
+    if ("statement" in words or "स्टेटमेंट" in words) and any(
+        w in words for w in ("pdf", "email", "पीडीएफ", "ईमेल")
+    ):
         return "support"
 
     account_phrases = [

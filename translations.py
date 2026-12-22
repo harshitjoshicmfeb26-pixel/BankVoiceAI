@@ -141,6 +141,11 @@ def get_translated_message(key: str, lang: str, **kwargs) -> str:
             "en-in": "Choose a stronger 4-digit MPIN (avoid repeated, sequential, or very common PINs).",
             "hi-in": "अधिक सुरक्षित 4-अंकीय एमपीआईएन चुनें (दोहराए जाने वाले, क्रमिक या आम पिन से बचें)।",
             "mr-in": "अधिक मजबूत 4-अंकी एमपीआयएन निवडा (समान, क्रमिक किंवा सामान्य पिन टाळा)."
+        },
+        "llm_unavailable": {
+            "en-in": "I'm having trouble answering right now. Please try again in a minute. Balance, history and transfers still work.",
+            "hi-in": "मुझे अभी उत्तर देने में समस्या आ रही है। कृपया एक मिनट में पुनः प्रयास करें। बैलेंस, इतिहास और ट्रांसफर अभी भी काम करते हैं।",
+            "mr-in": "मला आत्ता उत्तर देण्यात अडचण येत आहे. कृपया एक मिनिटाने पुन्हा प्रयत्न करा. शिल्लक, इतिहास आणि ट्रान्सफर अजूनही सुरू आहेत."
         }
     }
     
@@ -179,14 +184,14 @@ def get_simulation_message(key: str, lang: str, **kwargs) -> str:
             "mr-in": "[सिम्युलेशन मोड] तुमच्या मुदत ठेवीचा (FD) {id} कालावधी {tenure} आहे आणि ती {maturity_date} रोजी परिपक्व होईल."
         },
         "no_fds": {
-            "en-in": "[Simulation Mode] You do not have any active Fixed Deposits in database. Configure GEMINI_API_KEY to create one.",
-            "hi-in": "[सिमुलेशन मोड] डेटाबेस में आपका कोई सक्रिय सावधि जमा (FD) नहीं है। संवादात्मक नियंत्रण सक्षम करने के लिए GEMINI_API_KEY कॉन्फ़िगर करें।",
-            "mr-in": "[सिम्युलेशन मोड] डेटाबेसमध्ये तुमची कोणतीही सक्रिय मुदत ठेव (FD) नाही. संभाषणात्मक आवाज नियंत्रणे सक्षम करण्यासाठी GEMINI_API_KEY कॉन्गर करा."
+            "en-in": "You do not have any active Fixed Deposits in the database.",
+            "hi-in": "डेटाबेस में आपकी कोई सक्रिय सावधि जमा (FD) नहीं है।",
+            "mr-in": "डेटाबेसमध्ये तुमची कोणतीही सक्रिय मुदत ठेव (FD) नाही."
         },
         "default_welcome": {
-            "en-in": "Welcome {name}! [Simulation Mode] Configure GEMINI_API_KEY to enable conversational voice controls.",
-            "hi-in": "स्वागत है {name}! [सिमुलेशन मोड] संवादात्मक आवाज नियंत्रण सक्षम करने के लिए GEMINI_API_KEY कॉन्फ़िगर करें।",
-            "mr-in": "स्वागत आहे {name}! [सिम्युलेशन मोड] संभाषणात्मक आवाज नियंत्रणे सक्षम करण्यासाठी GEMINI_API_KEY कॉन्गर करा."
+            "en-in": "Welcome {name}! I can help with your balance, transaction history, transfers, fixed deposits, and bank policies.",
+            "hi-in": "स्वागत है {name}! मैं आपके बैलेंस, लेन-देन इतिहास, ट्रांसफर, सावधि जमा और बैंक नीतियों में मदद कर सकता हूँ।",
+            "mr-in": "स्वागत आहे {name}! मी तुम्हाला शिल्लक, व्यवहार इतिहास, ट्रान्सफर, मुदत ठेव आणि बँक धोरणांबाबत मदत करू शकतो."
         },
         "balance_details": {
             "en-in": "[Simulation Mode] Your account balances are:\n- Savings Account: ₹{savings_balance}\n- Checking Account: ₹{checking_balance}",
