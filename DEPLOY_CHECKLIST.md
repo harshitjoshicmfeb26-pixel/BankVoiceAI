@@ -172,6 +172,15 @@ Runbook for the single future AWS EC2 deployment after all planned phases are me
   - Attempt `UPDATE audit_event SET event_type='x' WHERE id=(SELECT max(id) FROM audit_event)` in PostgreSQL and confirm the trigger raises an exception.
   - Voice payment fail-safe checks: silence after opening cue cancels via `POST /api/transfers/cancel` after 15 seconds; saying `"yes"`/`"haan"`/`"ho"` approves (with neutral default speech cues `"Please check the screen."` / `"Payment done."`); saying `"no"`/`"cancel"` cancels immediately; Quick Transfer still completes with its 3-second countdown.
 
+### Phase 7 Summary (`v10-before-phase7..v16-phase7-quality`) — Deploy Order, Env Names & Rollback
+- **Required deploy order:**
+  1. Take and verify a pre-deploy database backup (`./deploy/backup/backup_db.sh` and `./deploy/backup/restore_check.sh <DUMP>`).
+  2. Stop `app`, pull/build `main`, and run the atomic money migration once before starting `app`: `docker compose --env-file .env.aws run --rm --no-deps app python scripts/migrate_7a_paise.py`.
+  3. Start/rebuild containers (`docker compose --env-file .env.aws up -d --build`) and re-seed updated knowledge-base chunks/dates: `docker compose --env-file .env.aws exec app python -c "from rag_service import init_knowledge_base; init_knowledge_base(force=True)"`.
+- **New / updated environment variable NAMES (names only, no values):**
+  - `GEMINI_PRIMARY_MODEL`, `GEMINI_FALLBACK_MODEL`, `PASSWORD_BREACH_CHECK`, `RAG_TOP_K` (see `.env.aws.template`).
+- **Rollback tag:** `v10-before-phase7` (because Phase 7A converts float money columns to `BIGINT *_paise`, rolling back before Phase 7A requires restoring the pre-Phase-7 database backup via `pg_restore` alongside checking out `v10-before-phase7`).
+
 ### Phase 7A (`v11-before-7a..phase-7-quality`) — Integer Paise Money Storage & Exact Arithmetic
 - **New / updated environment variable NAMES and code defaults:**
   - `FACE_ONLY_MAX_PER_TX` — default `5000` rupees (`500000` paise; now parsed at startup via `money.to_paise`; invalid or `>2` decimal values raise `ValueError` at startup instead of falling back)
