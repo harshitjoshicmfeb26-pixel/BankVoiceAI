@@ -117,15 +117,18 @@ import main as app_main  # noqa: E402
 import agents_graph  # noqa: E402
 from database import engine, init_db  # noqa: E402
 from scripts.migrate_7a_paise import migrate_paise  # noqa: E402
+from scripts.migrate_8_drop_voice_passphrase import drop_voice_passphrase_column  # noqa: E402
 from state_store import get_state_store  # noqa: E402
 
 assert (engine.url.database or "").endswith("_test"), "Refusing to run tests on non-_test database"
 
-# Upgrade pre-existing test schema cleanly if it still has legacy float money columns
+# Upgrade pre-existing test schema cleanly if it still has legacy float money columns or voice_passphrase
 if "user" in sa_inspect(engine).get_table_names():
     _test_user_cols = {c["name"] for c in sa_inspect(engine).get_columns("user")}
     if "savings_balance" in _test_user_cols and "savings_balance_paise" not in _test_user_cols:
         migrate_paise(engine)
+    if "voice_passphrase" in _test_user_cols:
+        drop_voice_passphrase_column(engine)
 
 # Initialize schema, pgvector embeddings, and seed data once for the test DB
 init_db()

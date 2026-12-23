@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 from typing import Any, Optional
 
 from fastapi import Request
@@ -69,16 +70,22 @@ def sanitize_audit_details(value: Any) -> Any:
     return str(value)
 
 
+def is_trusted_proxy() -> bool:
+    """Return True only when TRUSTED_PROXY is explicitly enabled (e.g. behind Nginx)."""
+    return os.getenv("TRUSTED_PROXY", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def extract_client_ip(request: Optional[Request]) -> Optional[str]:
-    """Read client IP from X-Forwarded-For (Nginx) when present, otherwise socket address."""
+    """Read client IP from X-Forwarded-For ONLY when TRUSTED_PROXY=true, else socket address."""
     if request is None:
         return None
     try:
-        forwarded_for = request.headers.get("x-forwarded-for") or request.headers.get("X-Forwarded-For")
-        if forwarded_for:
-            first_ip = forwarded_for.split(",")[0].strip()
-            if first_ip:
-                return first_ip[:64]
+        if is_trusted_proxy():
+            forwarded_for = request.headers.get("x-forwarded-for") or request.headers.get("X-Forwarded-For")
+            if forwarded_for:
+                first_ip = forwarded_for.split(",")[0].strip()
+                if first_ip:
+                    return first_ip[:64]
         if request.client and request.client.host:
             return str(request.client.host)[:64]
     except Exception:

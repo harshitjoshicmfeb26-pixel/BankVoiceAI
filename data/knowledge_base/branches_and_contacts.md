@@ -10,7 +10,7 @@
   * Address: Plot 18, Fergusson College Road (FC Road), Deccan Gymkhana, Shivajinagar, Pune, Maharashtra 411004.
   * IFSC Code: `NIDH0002001`
   * MICR Code: `411892003`
-  * Services: Voice biometric kiosks, SME & Startup lending desk, NRI banking.
+  * Services: Digital self-service kiosks, SME & Startup lending desk, NRI banking.
 * **New Delhi Central Branch**:
   * Address: Inner Circle, Block L, Connaught Place, New Delhi, Delhi 110001.
   * IFSC Code: `NIDH0003001`

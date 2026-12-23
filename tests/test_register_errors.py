@@ -12,7 +12,6 @@ def _register_payload(username: str = "raceuser1"):
         "username": username,
         "password": "maple-river-849",
         "name": "Race User",
-        "voice_passphrase": "my voice phrase test",
         "mpin": "4825",
         "security_question": "Pet name?",
         "security_answer": "Rex",

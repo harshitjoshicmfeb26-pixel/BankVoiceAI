@@ -40,7 +40,6 @@ def migrate():
                 username=user.username,
                 password=user.password,
                 name=user.name,
-                voice_passphrase=user.voice_passphrase,
                 mpin=user.mpin,
                 savings_balance_paise=to_paise(getattr(user, "savings_balance", getattr(user, "savings_balance_paise", 0)), allow_zero=True),
                 checking_balance_paise=to_paise(getattr(user, "checking_balance", getattr(user, "checking_balance_paise", 0)), allow_zero=True),

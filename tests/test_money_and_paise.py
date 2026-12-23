@@ -254,7 +254,6 @@ def test_register_rejects_invalid_initial_balances(client, bad_init):
             "username": "badmoneyuser",
             "password": "maple-river-849",
             "name": "Bad Money User",
-            "voice_passphrase": "my voice phrase",
             "mpin": "4825",
             "initial_savings": bad_init,
             "initial_checking": "0.00",

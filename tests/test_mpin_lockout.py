@@ -238,19 +238,19 @@ def test_reset_face_five_wrong_mpins_lock_account_and_block_transfer(client):
         assert alice.savings_balance_paise == 542050
 
 
-def test_reset_voice_and_transfer_form_share_lockout_counter(client):
+def test_reset_face_and_transfer_form_share_lockout_counter(client):
     token = _login_alice(client)
 
-    # 2 wrong MPINs on /api/settings/reset-voice
+    # 2 wrong MPINs on /api/settings/reset-face
     for _ in range(2):
         resp = client.post(
-            "/api/settings/reset-voice",
+            "/api/settings/reset-face",
             headers={"Authorization": f"Bearer {token}"},
             json={
                 "username": "alice",
                 "security_answer": "Spot",
                 "mpin": "9999",
-                "new_voice_phrase": "new voice phrase",
+                "face_image_base64": "ZmFrZQ==",
             },
         )
         assert resp.status_code == 400
@@ -259,15 +259,15 @@ def test_reset_voice_and_transfer_form_share_lockout_counter(client):
     for _ in range(2):
         assert _form_transfer(client, token, mpin="9999").status_code == 400
 
-    # 5th failure on /api/settings/reset-voice locks the account (423)
+    # 5th failure on /api/settings/reset-face locks the account (423)
     lock_resp = client.post(
-        "/api/settings/reset-voice",
+        "/api/settings/reset-face",
         headers={"Authorization": f"Bearer {token}"},
         json={
             "username": "alice",
             "security_answer": "Spot",
             "mpin": "9999",
-            "new_voice_phrase": "new voice phrase",
+            "face_image_base64": "ZmFrZQ==",
         },
     )
     assert lock_resp.status_code == 423
@@ -275,29 +275,31 @@ def test_reset_voice_and_transfer_form_share_lockout_counter(client):
 
     with Session(engine) as session:
         alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
-        assert alice.voice_passphrase == "my voice is my secure password"
+        assert alice.face_embedding is None
+        assert alice.face_image is None
 
 
-def test_reset_voice_correct_mpin_rejected_while_locked(client):
+def test_reset_face_correct_mpin_rejected_while_locked(client):
     token = _login_alice(client)
 
     for _ in range(4):
         assert _form_transfer(client, token, mpin="9999").status_code == 400
     assert _form_transfer(client, token, mpin="9999").status_code == 423
 
-    # Even with correct security_answer and correct MPIN, reset-voice must return 423 and change nothing
+    # Even with correct security_answer and correct MPIN, reset-face must return 423 and change nothing
     resp = client.post(
-        "/api/settings/reset-voice",
+        "/api/settings/reset-face",
         headers={"Authorization": f"Bearer {token}"},
         json={
             "username": "alice",
             "security_answer": "Spot",
             "mpin": "1111",
-            "new_voice_phrase": "hijacked phrase",
+            "face_image_base64": "ZmFrZQ==",
         },
     )
     assert resp.status_code == 423
 
     with Session(engine) as session:
         alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
-        assert alice.voice_passphrase == "my voice is my secure password"
+        assert alice.face_embedding is None
+        assert alice.face_image is None

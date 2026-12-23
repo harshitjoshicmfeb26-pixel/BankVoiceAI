@@ -10,7 +10,6 @@ class UserTable(SQLModel, table=True):
     username: str = Field(primary_key=True, index=True)
     password: str
     name: str
-    voice_passphrase: str
     mpin: str = Field(default="0000")
     savings_balance_paise: int = Field(
         default=0,

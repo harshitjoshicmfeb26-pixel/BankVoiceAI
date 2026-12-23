@@ -498,7 +498,12 @@ async def chat_endpoint(
                     session.add(db_user)
                     session.commit()
 
-                if verify_credential(entered_mpin, db_user.mpin, on_success_callback=save_mpin_hash):
+                if verify_credential(
+                    entered_mpin,
+                    db_user.mpin,
+                    kind="mpin",
+                    on_success_callback=save_mpin_hash,
+                ):
                     # MPIN is correct! Reset failure counter and atomically claim before moving money.
                     reset_mpin_failures(session, username)
                     tx_info = store.claim_pending_transfer(username, transfer_info.get("pending_id"))

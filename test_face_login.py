@@ -26,7 +26,6 @@ def test_face_flow():
         "username": username,
         "password": "password123",
         "mpin": "9999",
-        "voice_passphrase": "my face is my key",
         "security_question": "What is your favorite book?",
         "security_answer": "Harry Potter",
         "face_image_base64": base64_image

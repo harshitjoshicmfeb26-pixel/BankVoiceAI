@@ -21,7 +21,6 @@ _logger = logging.getLogger("bankvoiceai.state")
 REDIS_KEY_PREFIX = "nidhivani:"
 CHAT_HISTORY_MAX_MESSAGES = 50
 CHAT_HISTORY_TTL_SECONDS = 86400  # 24 hours
-VOICE_LOGIN_WINDOW_SECONDS = 300  # 5 minutes
 DEFAULT_PENDING_TTL_SECONDS = 180
 
 
@@ -67,7 +66,7 @@ def _default_pending_ttl() -> int:
 
 
 class StateStore:
-    """Common interface for short-lived session state (pending transfers, chat history, voice attempts)."""
+    """Common interface for short-lived session state (pending transfers, chat history, rate limits, revocations)."""
 
     backend_name: str = "base"
 
@@ -121,26 +120,6 @@ class StateStore:
     def clear_chat_history(self, username: str) -> None:
         raise NotImplementedError
 
-    # --- Voice-login attempts ---
-    def count_voice_attempts(
-        self,
-        username: str,
-        now_ts: Optional[float] = None,
-        window_seconds: int = VOICE_LOGIN_WINDOW_SECONDS,
-    ) -> int:
-        raise NotImplementedError
-
-    def record_voice_attempt(
-        self,
-        username: str,
-        now_ts: Optional[float] = None,
-        window_seconds: int = VOICE_LOGIN_WINDOW_SECONDS,
-    ) -> int:
-        raise NotImplementedError
-
-    def clear_voice_attempts(self, username: str) -> None:
-        raise NotImplementedError
-
     # --- Token revocation ---
     def revoke(self, jti: str, ttl_seconds: int) -> None:
         raise NotImplementedError
@@ -172,7 +151,6 @@ class InMemoryStateStore(StateStore):
         self._lock = threading.RLock()
         self._pending: dict[str, tuple[dict, float]] = {}
         self._chats: dict[str, tuple[list[dict], float]] = {}
-        self._voice_attempts: dict[str, list[float]] = {}
         self._revoked: dict[str, float] = {}
         self._rate_limits: dict[tuple[str, str], tuple[int, float]] = {}
 
@@ -305,41 +283,6 @@ class InMemoryStateStore(StateStore):
         with self._lock:
             self._chats.pop(uname, None)
 
-    def count_voice_attempts(
-        self,
-        username: str,
-        now_ts: Optional[float] = None,
-        window_seconds: int = VOICE_LOGIN_WINDOW_SECONDS,
-    ) -> int:
-        uname = _normalize_username(username)
-        now_val = time.time() if now_ts is None else float(now_ts)
-        with self._lock:
-            recent = [t for t in self._voice_attempts.get(uname, []) if now_val - t < window_seconds]
-            if recent:
-                self._voice_attempts[uname] = recent
-            else:
-                self._voice_attempts.pop(uname, None)
-            return len(recent)
-
-    def record_voice_attempt(
-        self,
-        username: str,
-        now_ts: Optional[float] = None,
-        window_seconds: int = VOICE_LOGIN_WINDOW_SECONDS,
-    ) -> int:
-        uname = _normalize_username(username)
-        now_val = time.time() if now_ts is None else float(now_ts)
-        with self._lock:
-            recent = [t for t in self._voice_attempts.get(uname, []) if now_val - t < window_seconds]
-            recent.append(now_val)
-            self._voice_attempts[uname] = recent
-            return len(recent)
-
-    def clear_voice_attempts(self, username: str) -> None:
-        uname = _normalize_username(username)
-        with self._lock:
-            self._voice_attempts.pop(uname, None)
-
     def revoke(self, jti: str, ttl_seconds: int) -> None:
         if not jti:
             return
@@ -387,7 +330,6 @@ class InMemoryStateStore(StateStore):
         with self._lock:
             self._pending.clear()
             self._chats.clear()
-            self._voice_attempts.clear()
             self._revoked.clear()
             self._rate_limits.clear()
 
@@ -411,9 +353,6 @@ class RedisStateStore(StateStore):
 
     def _chat_key(self, username: str) -> str:
         return f"{self.key_prefix}chat:{_normalize_username(username)}"
-
-    def _voice_key(self, username: str) -> str:
-        return f"{self.key_prefix}voice_attempts:{_normalize_username(username)}"
 
     def get_pending_transfer(self, username: str) -> Optional[dict]:
         key = self._pending_key(username)
@@ -545,43 +484,6 @@ class RedisStateStore(StateStore):
     def clear_chat_history(self, username: str) -> None:
         self.client.delete(self._chat_key(username))
 
-    def count_voice_attempts(
-        self,
-        username: str,
-        now_ts: Optional[float] = None,
-        window_seconds: int = VOICE_LOGIN_WINDOW_SECONDS,
-    ) -> int:
-        key = self._voice_key(username)
-        now_val = time.time() if now_ts is None else float(now_ts)
-        cutoff = now_val - window_seconds
-        with self.client.pipeline() as pipe:
-            pipe.zremrangebyscore(key, "-inf", cutoff)
-            pipe.zcard(key)
-            _, count = pipe.execute()
-        return int(count)
-
-    def record_voice_attempt(
-        self,
-        username: str,
-        now_ts: Optional[float] = None,
-        window_seconds: int = VOICE_LOGIN_WINDOW_SECONDS,
-    ) -> int:
-        key = self._voice_key(username)
-        now_val = time.time() if now_ts is None else float(now_ts)
-        cutoff = now_val - window_seconds
-        member = f"{now_val:.6f}:{uuid.uuid4().hex[:8]}"
-        ttl = max(1, int(window_seconds))
-        with self.client.pipeline() as pipe:
-            pipe.zremrangebyscore(key, "-inf", cutoff)
-            pipe.zadd(key, {member: now_val})
-            pipe.expire(key, ttl)
-            pipe.zcard(key)
-            _, _, _, count = pipe.execute()
-        return int(count)
-
-    def clear_voice_attempts(self, username: str) -> None:
-        self.client.delete(self._voice_key(username))
-
     def _revoked_key(self, jti: str) -> str:
         return f"{self.key_prefix}revoked:{jti}"
 
@@ -645,7 +547,7 @@ def create_state_store(
     effective_url = (os.getenv("REDIS_URL", "") if redis_url is None else redis_url).strip()
     if not effective_url:
         _logger.warning(
-            "REDIS_URL is not set; using InMemoryStateStore (pending transfers, chat history, and voice-login attempts will not survive restarts)."
+            "REDIS_URL is not set; using InMemoryStateStore (pending transfers, chat history, rate limits, and revocations will not survive restarts)."
         )
         return InMemoryStateStore()
 
