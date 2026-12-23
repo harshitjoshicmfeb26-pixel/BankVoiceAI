@@ -12,6 +12,16 @@ def get_translated_message(key: str, lang: str, **kwargs) -> str:
             "hi-in": "एमपीआईएन सफलतापूर्वक सत्यापित किया गया। आपके {source} खाते से {recipient_name} को ₹{amount} भेज दिए गए हैं। आपका नया {source} बैलेंस ₹{new_balance} है।",
             "mr-in": "एमपीायन यशस्वीरित्या सत्यापित केले गेले. आपल्या {source} खात्यातून {recipient_name} ला ₹{amount} पाठवले गेले आहेत. आपले नवीन {source} शिल्लक ₹{new_balance} आहे."
         },
+        "transfer_success_face": {
+            "en-in": "Face verified. Sent ₹{amount} to {recipient_name} from your {source} account. Your new {source} balance is ₹{new_balance}.",
+            "hi-in": "चेहरा सत्यापित हो गया। आपके {source} खाते से {recipient_name} को ₹{amount} भेज दिए गए हैं। आपका नया {source} बैलेंस ₹{new_balance} है।",
+            "mr-in": "चेहरा यशस्वीरित्या सत्यापित झाला. आपल्या {source} खात्यातून {recipient_name} ला ₹{amount} पाठवले गेले आहेत. आपले नवीन {source} शिल्लक ₹{new_balance} आहे."
+        },
+        "transfer_success_face_mpin": {
+            "en-in": "Face and MPIN verified. Sent ₹{amount} to {recipient_name} from your {source} account. Your new {source} balance is ₹{new_balance}.",
+            "hi-in": "चेहरा और एमपीआईएन सत्यापित हो गए। आपके {source} खाते से {recipient_name} को ₹{amount} भेज दिए गए हैं। आपका नया {source} बैलेंस ₹{new_balance} है।",
+            "mr-in": "चेहरा आणि एमपीआयएन यशस्वीरित्या सत्यापित झाले. आपल्या {source} खात्यातून {recipient_name} ला ₹{amount} पाठवले गेले आहेत. आपले नवीन {source} शिल्लक ₹{new_balance} आहे."
+        },
         "transfer_failed": {
             "en-in": "Failed to execute transfer: {error}",
             "hi-in": "स्थानांतरण निष्पादित करने में विफल: {error}",
@@ -146,6 +156,21 @@ def get_translated_message(key: str, lang: str, **kwargs) -> str:
             "en-in": "I'm having trouble answering right now. Please try again in a minute. Balance, history and transfers still work.",
             "hi-in": "मुझे अभी उत्तर देने में समस्या आ रही है। कृपया एक मिनट में पुनः प्रयास करें। बैलेंस, इतिहास और ट्रांसफर अभी भी काम करते हैं।",
             "mr-in": "मला आत्ता उत्तर देण्यात अडचण येत आहे. कृपया एक मिनिटाने पुन्हा प्रयत्न करा. शिल्लक, इतिहास आणि ट्रान्सफर अजूनही सुरू आहेत."
+        },
+        "login_failed": {
+            "en-in": "Login failed. Check your details and try again.",
+            "hi-in": "लॉगिन विफल रहा। अपना विवरण जांचें और पुनः प्रयास करें।",
+            "mr-in": "लॉगिन अयशस्वी झाले. तुमचा तपशील तपासा आणि पुन्हा प्रयत्न करा."
+        },
+        "face_verification_failed": {
+            "en-in": "Face verification failed.",
+            "hi-in": "चेहरे का सत्यापन विफल रहा।",
+            "mr-in": "चेहऱ्याची पडताळणी अयशस्वी झाली."
+        },
+        "reset_verification_failed": {
+            "en-in": "Incorrect username or security answer.",
+            "hi-in": "गलत उपयोगकर्ता नाम या सुरक्षा उत्तर।",
+            "mr-in": "चुकीचे वापरकर्ता नाव किंवा सुरक्षा उत्तर."
         }
     }
     

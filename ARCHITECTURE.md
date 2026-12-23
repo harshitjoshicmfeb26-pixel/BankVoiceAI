@@ -22,7 +22,7 @@ d:/final project 1/
 │
 ├── routers/                # FastAPI endpoint routers (modularized API controllers)
 │   ├── __init__.py         # Aggregates all domain-specific routers into a main master router.
-│   ├── auth.py             # User register, login, voice biometrics matching, password resets, and voice resetting.
+│   ├── auth.py             # User register, login, face recognition login, password resets, and face re-enrollment.
 │   ├── accounts.py         # Fetching user state (balances, FDs), user directories, and transaction histories.
 │   ├── payments.py         # Direct manual money transfer endpoint (MPIN secured).
 │   ├── chat.py             # Chatbot gateway (handles voice chat queries, voice-confirmations, pending transfers, and simulation fallback).
@@ -33,7 +33,6 @@ d:/final project 1/
 │   ├── style.css           # Styling system (responsive layouts, dark glassmorphic widgets, hover animations).
 │   └── app.js              # Speech recognition/synthesis handlers, API call controllers, and state updates.
 │
-├── voices/                 # Directory holding enrolled WebM speaker voice prints (e.g. `alice_enroll.webm`).
 ├── token_usage.log         # JSON-line logs tracking token consumption stats for every LLM call.
 └── requirements.txt        # Backend python dependencies.
 ```
@@ -78,26 +77,14 @@ graph TD
 
 ---
 
-## 🔐 Authentication & Voice Biometric Flow
+## 🔐 Authentication Flow
 
-This diagram shows what happens when a user attempts to log in using their voice passphrase:
+NidhiVani AI supports two sign-in mechanisms (both rate-limited per user and per IP and protected against account enumeration):
 
-```mermaid
-graph TD
-    VoiceLogin[Voice Login Triggered] -->|1. Speak Passphrase| MatchPassphrase{Is spoken passphrase similar to database passphrase?}
-    MatchPassphrase -->|No| AccessDenied[Deny Access: Invalid Passphrase]
-    MatchPassphrase -->|Yes| EnrolledPrintCheck{Does enrolled voice print exist in voices/?}
-    
-    subgraph Biometric Verification
-        EnrolledPrintCheck -->|Yes: webm/wav exists| GeminiVerification[Call Gemini API: Compare voices inline]
-        GeminiVerification -->|Gemini matches voice print| AccessApproved[Voice Verified: Welcome User]
-        GeminiVerification -->|Gemini mismatch / impostor| AccessDenied
-        GeminiVerification -->|Gemini API rate limit 429| FallbackPassphrase[Resilient Fallback: Login via Passphrase similarity]
-        FallbackPassphrase --> AccessApproved
-    end
-    
-    EnrolledPrintCheck -->|No: Dummy Account| FallbackPassphrase
-```
+- **Password Login (`POST /api/login`)**: Verifies Argon2id-hashed passwords (`hash_credential(..., kind="password")`) and issues a `jti`-backed JWT.
+- **1:1 Face Login (`POST /api/face-login`)**: Captures camera frames, checks brightness and minimum face size, enforces passive anti-spoofing (`MiniFASNet`), and compares the live 128-d SFace embedding against the user's stored embedding.
+
+Spoken Web Speech API voice commands continue to power in-app conversational banking, voice payment confirmation, and cancellation after authentication.
 
 ---
 

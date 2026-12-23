@@ -129,7 +129,6 @@ def test_dark_frame_rejected_without_lockout_or_model_run(client, monkeypatch):
             "username": "darkuser1",
             "password": "maple-river-849",
             "mpin": "4825",
-            "voice_passphrase": "my voice passphrase here",
             "security_question": "What is your favorite pet's name?",
             "security_answer": "Rex",
             "face_image_base64": dark_img,

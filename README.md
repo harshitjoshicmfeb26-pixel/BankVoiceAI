@@ -30,7 +30,7 @@ NidhiVani AI is a cutting-edge, voice-first digital banking assistant built for 
   * **Argon2id Hashing**: Passwords, 4-digit MPINs, and security answers hashed via `argon2-cffi`.
   * **Input & Transcript Masking**: Interactive MPIN entries and conversational transaction bubbles are dynamically sanitized.
   * **Account Boundaries**: Support Specialist is strictly sandboxed from accessing private account balances.
-* **Biometric Authentication**: Multi-layered face recognition (1:1 embedding matching) and voice passphrase verification.
+* **Biometric Authentication**: Multi-layered face recognition (1:1 YuNet + SFace embedding matching with passive anti-spoofing liveness) paired with Argon2id password and MPIN authentication.
 * **PDF Statement Generator**: Instant generation and download of account statements directly from the web interface.
 
 ---

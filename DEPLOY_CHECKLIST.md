@@ -258,6 +258,34 @@ Runbook for the single future AWS EC2 deployment after all planned phases are me
   - Grounding post-check replaces any invented rate/IFSC/phone with the top chunk in the user's language and logs `rag_grounding=fail` (no user data).
   - Code rollback: `git checkout v14-before-7c`, rebuild `app`, and re-run `init_knowledge_base(force=True)`.
 
+### Phase 8 (`v17-before-phase8..phase-8-auth`) — Remove Voice-Passphrase Login, Uniform Auth Errors, Per-IP Rate Limits & Credential Hardening
+- **New / updated environment variable NAMES and code defaults:**
+  - `TRUSTED_PROXY` — default `off` (`false`; `audit.py`; set to `true` only behind Nginx so `X-Forwarded-For` is used for `audit_event.client_ip` and per-IP rate limiting; `.env.aws.template` adds `TRUSTED_PROXY=`)
+  - `IP_AUTH_RATE_LIMIT_MAX` — default `30`, `IP_AUTH_RATE_LIMIT_WINDOW_SECONDS` — default `900` (`rate_limit.py`; combined per-IP ceiling across `/api/login` and `/api/face-login`)
+  - `IP_FORGOT_PASSWORD_RATE_LIMIT_MAX` — default `10`, `IP_FORGOT_PASSWORD_RATE_LIMIT_WINDOW_SECONDS` — default `900` (`rate_limit.py`; per-IP ceiling for `/api/forgot-password/reset`)
+  - `IP_REGISTER_RATE_LIMIT_MAX` — default `10`, `IP_REGISTER_RATE_LIMIT_WINDOW_SECONDS` — default `3600` (`rate_limit.py`; per-IP ceiling for `/api/register`)
+- **Automatic `init_db()` schema migrations:**
+  - None (new deployments omit `user.voice_passphrase`; existing DBs run the drop script below after backing up).
+- **`deploy/` changes & service reloads:**
+  - None (`deploy/nginx/nidhivani.conf` has no voice-login routes and keeps `client_max_body_size 15M;`; set `TRUSTED_PROXY=true` in `.env.aws` behind Nginx and rebuild/restart `app` with `docker compose --env-file .env.aws up -d --build`).
+- **Dependencies / new models:**
+  - None.
+- **One-off scripts / data migrations (in exact order):**
+  1. Confirm your verified pre-deploy DB backup exists BEFORE dropping `user.voice_passphrase`:
+     `./deploy/backup/backup_db.sh`
+  2. Drop the legacy `user.voice_passphrase` column inside one transaction (prints `dropped` or `already dropped`):
+     `docker compose --env-file .env.aws exec app python scripts/migrate_8_drop_voice_passphrase.py`
+  3. Hash any remaining legacy plaintext `password`, `mpin`, or `security_answer` rows with Argon2id inside one transaction (prints aggregate counts only):
+     `docker compose --env-file .env.aws exec app python scripts/migrate_8_hash_legacy_credentials.py`
+  4. Re-seed `bank_knowledge_chunk` so updated login help and branch text take effect (also auto-reseeds on startup when content changes):
+     `docker compose --env-file .env.aws exec app python -c "from rag_service import init_knowledge_base; init_knowledge_base(force=True)"`
+  5. Remove any persisted files in `voices/` on the host, take a fresh post-migration backup, and remove pre-Phase-8 dumps containing old voice passphrases.
+- **Phase-specific smoke tests & rollback:**
+  - `POST /api/voice-login` and `POST /api/settings/reset-voice` return `404`; registration succeeds without a passphrase; voice chat commands, TTS, and face/MPIN payment approvals work unchanged.
+  - Unknown username vs wrong secret on `/api/login`, `/api/face-login`, `/api/forgot-password/reset`, and `/api/settings/reset-face` return identical HTTP status and message.
+  - Auth spraying from one IP hits `429` with `Retry-After` and records `audit_event` (`rate_limited`); passwords verify case-sensitively while security answers verify case-insensitively.
+  - Code rollback: `git checkout v17-before-phase8` (restore the pre-Phase-8 DB backup only if returning to code that queries `user.voice_passphrase`).
+
 ---
 
 ## 3. Phase 4 Data Steps (Run in Exact Order)

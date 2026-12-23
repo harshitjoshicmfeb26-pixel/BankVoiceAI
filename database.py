@@ -225,58 +225,53 @@ def init_db():
             # Seed 5 Dummy Users (rupee seed constants converted cleanly to integer paise)
             alice = UserTable(
                 username="alice",
-                password=hash_credential("password123"),
+                password=hash_credential("password123", kind="password"),
                 name="Alice Smith",
-                voice_passphrase="my voice is my secure password",
-                mpin=hash_credential("1111"),
+                mpin=hash_credential("1111", kind="mpin"),
                 savings_balance_paise=to_paise("5420.50", allow_zero=True),
                 checking_balance_paise=to_paise("1250.75", allow_zero=True),
                 security_question="What is your favorite pet's name?",
-                security_answer=hash_credential("Spot")
+                security_answer=hash_credential("Spot", kind="answer")
             )
             bob = UserTable(
                 username="bob",
-                password=hash_credential("password123"),
+                password=hash_credential("password123", kind="password"),
                 name="Bob Jones",
-                voice_passphrase="access code red",
-                mpin=hash_credential("2222"),
+                mpin=hash_credential("2222", kind="mpin"),
                 savings_balance_paise=to_paise("3200.00", allow_zero=True),
                 checking_balance_paise=to_paise("850.00", allow_zero=True),
                 security_question="In which city were you born?",
-                security_answer=hash_credential("New York")
+                security_answer=hash_credential("New York", kind="answer")
             )
             charlie = UserTable(
                 username="charlie",
-                password=hash_credential("password123"),
+                password=hash_credential("password123", kind="password"),
                 name="Charlie Brown",
-                voice_passphrase="let me into my account",
-                mpin=hash_credential("3333"),
+                mpin=hash_credential("3333", kind="mpin"),
                 savings_balance_paise=to_paise("1500.00", allow_zero=True),
                 checking_balance_paise=to_paise("400.00", allow_zero=True),
                 security_question="What is your favorite book?",
-                security_answer=hash_credential("Harry Potter")
+                security_answer=hash_credential("Harry Potter", kind="answer")
             )
             david = UserTable(
                 username="david",
-                password=hash_credential("password123"),
+                password=hash_credential("password123", kind="password"),
                 name="David Miller",
-                voice_passphrase="shield walls up",
-                mpin=hash_credential("4444"),
+                mpin=hash_credential("4444", kind="mpin"),
                 savings_balance_paise=to_paise("8900.00", allow_zero=True),
                 checking_balance_paise=to_paise("3100.00", allow_zero=True),
                 security_question="What was the name of your first school?",
-                security_answer=hash_credential("Lincoln")
+                security_answer=hash_credential("Lincoln", kind="answer")
             )
             emma = UserTable(
                 username="emma",
-                password=hash_credential("password123"),
+                password=hash_credential("password123", kind="password"),
                 name="Emma Watson",
-                voice_passphrase="open the nidhivani vault",
-                mpin=hash_credential("5555"),
+                mpin=hash_credential("5555", kind="mpin"),
                 savings_balance_paise=to_paise("12400.00", allow_zero=True),
                 checking_balance_paise=to_paise("4500.00", allow_zero=True),
                 security_question="What is your mother's maiden name?",
-                security_answer=hash_credential("Smith")
+                security_answer=hash_credential("Smith", kind="answer")
             )
             
             session.add_all([alice, bob, charlie, david, emma])
@@ -316,7 +311,7 @@ def init_db():
             for username, default_mpin in updates.items():
                 user = session.exec(select(UserTable).where(UserTable.username == username)).first()
                 if user and (user.mpin is None or user.mpin == "0000"):
-                    user.mpin = hash_credential(default_mpin)
+                    user.mpin = hash_credential(default_mpin, kind="mpin")
                     session.add(user)
                     has_updates = True
             if has_updates:

@@ -22,19 +22,6 @@ def _reset_password(client, username: str, answer: str, new_password: str = "New
     )
 
 
-def _reset_voice(client, token: str, answer: str, mpin: str = "1111"):
-    return client.post(
-        "/api/settings/reset-voice",
-        headers={"Authorization": f"Bearer {token}"},
-        json={
-            "username": "alice",
-            "security_answer": answer,
-            "mpin": mpin,
-            "new_voice_phrase": "new voice phrase",
-        },
-    )
-
-
 def _reset_face(client, token: str, answer: str, mpin: str = "1111"):
     return client.post(
         "/api/settings/reset-face",
@@ -208,25 +195,19 @@ def test_answer_lock_and_mpin_lock_are_independent(client):
     assert _login(client, "bob", "maple-river-849").status_code == 200
 
 
-def test_wrong_answers_on_reset_voice_and_face_share_counter(client):
+def test_wrong_answers_on_reset_face_and_password_reset_share_counter(client):
     token = _login(client, "alice", "password123").json()["token"]
 
-    # 2 wrong answers on reset-voice -> 400
-    for _ in range(2):
-        r = _reset_voice(client, token, "wrong answer")
-        assert r.status_code == 400
-
-    # 2 wrong answers on reset-face -> 400 (4 total)
-    for _ in range(2):
+    # 4 wrong answers on /api/settings/reset-face -> 400
+    for _ in range(4):
         r = _reset_face(client, token, "wrong answer")
         assert r.status_code == 400
 
-    # 5th failure on /api/forgot-password/reset -> 423
+    # 5th failure on /api/forgot-password/reset -> 423 (shared counter)
     fifth = _reset_password(client, "alice", "wrong answer", "NewPass123")
     assert fifth.status_code == 423
 
-    # Subsequent reset-voice and reset-face with CORRECT answer also blocked with 423
-    assert _reset_voice(client, token, "Spot").status_code == 423
+    # Subsequent reset-face with CORRECT answer is also blocked with 423
     assert _reset_face(client, token, "Spot").status_code == 423
 
 

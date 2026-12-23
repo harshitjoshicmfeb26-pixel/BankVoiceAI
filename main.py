@@ -70,6 +70,16 @@ app.add_middleware(
 # Include the API router
 app.include_router(router)
 
+
+@app.api_route(
+    "/api/{path:path}",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
+    include_in_schema=False,
+)
+async def api_not_found(path: str):
+    return JSONResponse(status_code=404, content={"detail": "Not Found"})
+
+
 # Mount static folder for HTML/JS frontend
 app.mount("/", StaticFiles(directory="static", html=True), name="static")
 

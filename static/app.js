@@ -39,12 +39,6 @@ const registerFormPanel = document.getElementById('register-form-panel');
 const loginForm = document.getElementById('login-form');
 const registerForm = document.getElementById('register-form');
 
-const voiceLoginBtn = document.getElementById('voice-login-btn');
-const voiceLoginMicWrapper = voiceLoginBtn.parentElement;
-const voiceLoginStatus = document.getElementById('voice-login-status');
-
-const dictatePassphraseBtn = document.getElementById('dictate-passphrase-btn');
-
 // Face Recognition DOM Elements
 const faceLoginUsername = document.getElementById('face-login-username');
 const faceLoginUsernameGroup = document.getElementById('face-login-username-group');
@@ -92,15 +86,10 @@ const statementEndDate = document.getElementById('statement-end-date');
 
 // App Session State variables
 let recognition = null;
-let activeSpeechMode = 'assistant'; // 'assistant', 'login', 'dictate', 'voice2fa', 'dictate_reset_voice', 'face_username'
+let activeSpeechMode = 'assistant'; // 'assistant', 'face_username', 'payment_cancel'
 let isFaceUsernameRecording = false;
 let pendingSpokenUsernameConfirm = false;
 let isRecording = false;
-let isVoiceLoginRecording = false;
-let isDictateRecording = false;
-let isVoice2FARecording = false;
-let isResetVoiceRecording = false;
-let pending2FAUser = null;
 let currentUser = null; // Session details { username, name }
 
 async function fetchWithAuth(url, options = {}) {
@@ -127,16 +116,12 @@ const elementSelectors = {
     'label[for="login-username"]': 'login-username-label',
     'label[for="login-password"]': 'login-password-label',
     '#login-form .auth-submit-btn': 'login-btn-text',
-    '.voice-login-section h4': 'voice-login-title',
-    '.voice-login-hint': 'voice-login-hint',
-    'label[for="voice-login-username"]': 'voice-username-label',
     'label[for="register-name"]': 'register-name-label',
     'label[for="register-username"]': 'register-username-label',
     'label[for="register-password"]': 'register-password-label',
     '#register-password-hint': 'register-password-hint',
     '#reset-password-hint': 'reset-password-hint',
     'label[for="register-mpin"]': 'register-mpin-label',
-    'label[for="register-passphrase"]': 'register-passphrase-label',
     'label[for="register-question"]': 'register-question-label',
     'label[for="register-answer"]': 'register-answer-label',
     '#register-form .auth-submit-btn': 'register-btn-text',
@@ -222,18 +207,14 @@ const elementSelectors = {
 const placeholderSelectors = {
     '#login-username': 'placeholder-login-username',
     '#login-password': 'placeholder-login-password',
-    '#voice-login-username': 'placeholder-voice-login-username',
     '#register-name': 'placeholder-register-name',
     '#register-username': 'placeholder-register-username',
     '#register-password': 'placeholder-register-password',
     '#register-mpin': 'placeholder-register-mpin',
-    '#register-passphrase': 'placeholder-register-passphrase',
     '#register-answer': 'placeholder-register-answer',
     '#reset-username': 'placeholder-reset-username',
     '#reset-answer': 'placeholder-reset-answer',
     '#reset-new-password': 'placeholder-reset-new-password',
-    '#reset-voice-answer': 'placeholder-reset-voice-answer',
-    '#reset-voice-passphrase': 'placeholder-reset-voice-passphrase',
     '#k-query-input': 'placeholder-k-query-input'
 };
 
@@ -244,14 +225,10 @@ const translations = {
         'login-username-label': '<i class="fa-solid fa-user"></i> Username',
         'login-password-label': '<i class="fa-solid fa-lock"></i> Password',
         'login-btn-text': 'Access Accounts',
-        'voice-login-title': 'Voice Passphrase Login',
-        'voice-login-hint': 'Enter username and tap mic to speak your passphrase',
-        'voice-username-label': '<i class="fa-solid fa-user-tag"></i> Username (Optional)',
         'register-name-label': '<i class="fa-solid fa-signature"></i> Full Name',
         'register-username-label': '<i class="fa-solid fa-circle-user"></i> Choose Username',
         'register-password-label': '<i class="fa-solid fa-key"></i> Choose Password',
         'register-mpin-label': '<i class="fa-solid fa-shield-halved"></i> Set MPIN (4 Digits)',
-        'register-passphrase-label': '<i class="fa-solid fa-microphone-lines"></i> Voice Passphrase',
         'register-question-label': '<i class="fa-solid fa-circle-question"></i> Security Question',
         'register-answer-label': '<i class="fa-solid fa-pen"></i> Security Answer',
         'register-btn-text': 'Register Account',
@@ -275,18 +252,14 @@ const translations = {
         'mic-hint-listening': 'Listening... Speak now.',
         'placeholder-login-username': 'Enter username (e.g. alice)',
         'placeholder-login-password': 'Enter password (e.g. password123)',
-        'placeholder-voice-login-username': 'Enter username (e.g. alice)',
         'placeholder-register-name': 'Enter full name',
         'placeholder-register-username': 'Choose a unique username',
         'placeholder-register-password': 'Choose password',
         'placeholder-register-mpin': 'Enter 4-digit PIN',
-        'placeholder-register-passphrase': 'e.g. open sesame',
         'placeholder-register-answer': 'Enter your answer',
         'placeholder-reset-username': 'Enter username (e.g. alice)',
         'placeholder-reset-answer': 'Enter your answer',
         'placeholder-reset-new-password': 'Enter new password',
-        'placeholder-reset-voice-answer': 'Enter your answer',
-        'placeholder-reset-voice-passphrase': 'Type or tap mic to speak passphrase',
         'option-select-recipient': 'Select Recipient',
         'option-savings': 'Savings',
         'option-checking': 'Current',
@@ -308,7 +281,7 @@ const translations = {
         'voice-mic-header': 'Voice Control',
         'voice-transactions-title': 'Voice Transactions Ledger',
         'k-card-title1': 'Transaction Security',
-        'k-card-desc1': 'All payments require your unique 4-digit MPIN. Never share your MPIN or passwords with anyone. To add a layer of safety, register your unique voice biometric print.',
+        'k-card-desc1': 'All payments require your unique 4-digit MPIN or face verification. Never share your MPIN or passwords with anyone. To add a layer of safety, enrol your face scan in settings.',
         'k-card-title2': 'Limits & Rules',
         'k-card-desc2': 'Savings accounts have a daily voice transfer limit of ₹50,000. Fixed deposit interest rates range from 6.5% to 7.8% depending on the lock-in tenure.',
         'k-card-title3': 'Voice Commands Guide',
@@ -376,14 +349,10 @@ const translations = {
         'login-username-label': '<i class="fa-solid fa-user"></i> उपयोगकर्ता नाम (Username)',
         'login-password-label': '<i class="fa-solid fa-lock"></i> पासवर्ड',
         'login-btn-text': 'खाता एक्सेस करें',
-        'voice-login-title': 'आवाज पासफ़्रेज़ लॉगिन',
-        'voice-login-hint': 'उपयोगकर्ता नाम दर्ज करें और पासफ़्रेज़ बोलने के लिए माइक दबाएं',
-        'voice-username-label': '<i class="fa-solid fa-user-tag"></i> उपयोगकर्ता नाम (वैकल्पिक)',
         'register-name-label': '<i class="fa-solid fa-signature"></i> पूरा नाम',
         'register-username-label': '<i class="fa-solid fa-circle-user"></i> उपयोगकर्ता नाम चुनें',
         'register-password-label': '<i class="fa-solid fa-key"></i> पासवर्ड चुनें',
         'register-mpin-label': '<i class="fa-solid fa-shield-halved"></i> एमपीआईएन सेट करें (4 अंक)',
-        'register-passphrase-label': '<i class="fa-solid fa-microphone-lines"></i> आवाज पासफ़्रेज़',
         'register-question-label': '<i class="fa-solid fa-circle-question"></i> सुरक्षा प्रश्न',
         'register-answer-label': '<i class="fa-solid fa-pen"></i> सुरक्षा उत्तर',
         'register-btn-text': 'खाता पंजीकृत करें',
@@ -407,18 +376,14 @@ const translations = {
         'mic-hint-listening': 'सुन रहा हूँ... अब बोलें.',
         'placeholder-login-username': 'उपयोगकर्ता नाम दर्ज करें (उदा. alice)',
         'placeholder-login-password': 'पासवर्ड दर्ज करें (उदा. password123)',
-        'placeholder-voice-login-username': 'उपयोगकर्ता नाम दर्ज करें (उदा. alice)',
         'placeholder-register-name': 'पूरा नाम दर्ज करें',
         'placeholder-register-username': 'अनोखा उपयोगकर्ता नाम चुनें',
         'placeholder-register-password': 'पासवर्ड चुनें',
         'placeholder-register-mpin': '4-अंकीय पिन दर्ज करें',
-        'placeholder-register-passphrase': 'उदा. open sesame',
         'placeholder-register-answer': 'अपना उत्तर दर्ज करें',
         'placeholder-reset-username': 'उपयोगकर्ता नाम दर्ज करें (उदा. alice)',
         'placeholder-reset-answer': 'अपना उत्तर दर्ज करें',
         'placeholder-reset-new-password': 'नया पासवर्ड दर्ज करें',
-        'placeholder-reset-voice-answer': 'अपना उत्तर दर्ज करें',
-        'placeholder-reset-voice-passphrase': 'पासफ़्रेज़ टाइप करें या माइक दबाकर बोलें',
         'option-select-recipient': 'प्राप्तकर्ता चुनें',
         'option-savings': 'बचत (Savings)',
         'option-checking': 'चालू (Current)',
@@ -440,7 +405,7 @@ const translations = {
         'voice-mic-header': 'आवाज नियंत्रण',
         'voice-transactions-title': 'आवाज लेनदेन बही',
         'k-card-title1': 'लेन-देन सुरक्षा',
-        'k-card-desc1': 'सभी भुगतानों के लिए आपके अद्वितीय 4-अंकीय एमपीआईएन की आवश्यकता होती है। अपना एमपीआईएन या पासवर्ड कभी किसी के साथ साझा न करें। सुरक्षा की एक परत जोड़ने के लिए, अपना अनूठा वॉयस बायोमेट्रिक प्रिंट पंजीकृत करें।',
+        'k-card-desc1': 'सभी भुगतानों के लिए आपके अद्वितीय 4-अंकीय एमपीआईएन या चेहरे के सत्यापन की आवश्यकता होती है। अपना एमपीआईएन या पासवर्ड कभी किसी के साथ साझा न करें। अतिरिक्त सुरक्षा के लिए सेटिंग्स में अपना फेस स्कैन पंजीकृत करें।',
         'k-card-title2': 'सीमाएं और नियम',
         'k-card-desc2': 'बचत खातों में दैनिक वॉयस ट्रांसफर सीमा ₹50,000 है। लॉक-इन अवधि के आधार पर सावधि जमा ब्याज दरें 6.5% से 7.8% तक होती हैं।',
         'k-card-title3': 'आवाज कमांड गाइड',
@@ -508,14 +473,10 @@ const translations = {
         'login-username-label': '<i class="fa-solid fa-user"></i> वापरकर्ता नाव (Username)',
         'login-password-label': '<i class="fa-solid fa-lock"></i> पासवर्ड',
         'login-btn-text': 'खाते ॲक्सेस करा',
-        'voice-login-title': 'व्हॉइस पासफ्रेज लॉगिन',
-        'voice-login-hint': 'वापरकर्ता नाव टाका आणि पासफ्रेज बोलण्यासाठी माइक दाबा',
-        'voice-username-label': '<i class="fa-solid fa-user-tag"></i> वापरकर्ता नाव (पर्यायी)',
         'register-name-label': '<i class="fa-solid fa-signature"></i> पूर्ण नाव',
         'register-username-label': '<i class="fa-solid fa-circle-user"></i> वापरकर्ता नाव निवडा',
         'register-password-label': '<i class="fa-solid fa-key"></i> पासवर्ड निवडा',
         'register-mpin-label': '<i class="fa-solid fa-shield-halved"></i> एमपीआयएन सेट करा (४ अंक)',
-        'register-passphrase-label': '<i class="fa-solid fa-microphone-lines"></i> व्हॉइस पासफ्रेज',
         'register-question-label': '<i class="fa-solid fa-circle-question"></i> सुरक्षा प्रश्न',
         'register-answer-label': '<i class="fa-solid fa-pen"></i> सुरक्षा उत्तर',
         'register-btn-text': 'खाते नोंदणी करा',
@@ -539,18 +500,14 @@ const translations = {
         'mic-hint-listening': 'ऐकत आहे... आता बोला.',
         'placeholder-login-username': 'वापरकर्ता नाव प्रविष्ट करा (उदा. alice)',
         'placeholder-login-password': 'पासवर्ड प्रविष्ट करा (उदा. password123)',
-        'placeholder-voice-login-username': 'वापरकर्ता नाव प्रविष्ट करा (उदा. alice)',
         'placeholder-register-name': 'पूर्ण नाव प्रविष्ट करा',
         'placeholder-register-username': 'एक अद्वितीय वापरकर्ता नाव निवडा',
         'placeholder-register-password': 'पासवर्ड निवडा',
         'placeholder-register-mpin': '4-अंकी पिन प्रविष्ट करा',
-        'placeholder-register-passphrase': 'उदा. open sesame',
         'placeholder-register-answer': 'तुमचे उत्तर प्रविष्ट करा',
         'placeholder-reset-username': 'वापरकर्ता नाव प्रविष्ट करा (उदा. alice)',
         'placeholder-reset-answer': 'तुमचे उत्तर प्रविष्ट करा',
         'placeholder-reset-new-password': 'नवीन पासवर्ड प्रविष्ट करा',
-        'placeholder-reset-voice-answer': 'तुमचे उत्तर प्रविष्ट करा',
-        'placeholder-reset-voice-passphrase': 'पासफ्रेज टाइप करा किंवा बोलण्यासाठी माइक दाबा',
         'option-select-recipient': 'प्राप्तकर्ता निवडा',
         'option-savings': 'बचत खाते (Savings)',
         'option-checking': 'चालू खाते (Current)',
@@ -572,7 +529,7 @@ const translations = {
         'voice-mic-header': 'व्हॉइस नियंत्रण',
         'voice-transactions-title': 'व्हॉइस व्यवहार लेजर',
         'k-card-title1': 'व्यवहार सुरक्षा',
-        'k-card-desc1': 'सर्व पेमेंटसाठी तुमच्या युनिक ४-अंकी एमपीआयएनची आवश्यकता असते. तुमचा एमपीआयएन किंवा पासवर्ड कधीही कोणाशीही शेअर करू नका. सुरक्षेचा स्तर जोडण्यासाठी, तुमची युनिक व्हॉइस बायोमेट्रिक प्रिंट नोंदवा।',
+        'k-card-desc1': 'सर्व पेमेंटसाठी तुमच्या युनिक ४-अंकी एमपीआयएन किंवा चेहरा पडताळणीची आवश्यकता असते. तुमचा एमपीआयएन किंवा पासवर्ड कधीही कोणाशीही शेअर करू नका. अतिरिक्त सुरक्षेसाठी सेटिंग्जमध्ये तुमचा फेस स्कॅन नोंदवा.',
         'k-card-title2': 'मर्यादा आणि नियम',
         'k-card-desc2': 'बचत खात्यात दररोज व्हॉइस ट्रान्सफरची मर्यादा ₹५०,००० आहे. लॉक-इन कालावधीनुसार मुदत ठेवीचे व्याजदर ६.५% ते ७.८% पर्यंत असतात।',
         'k-card-title3': 'व्हॉइस कमांड मार्गदर्शक',
@@ -732,72 +689,6 @@ function translateUI() {
     }
 }
 
-// Audio Recording State
-let mediaRecorder = null;
-let audioChunks = [];
-let voiceAudioBase64 = null;
-let voiceAudioMime = null;
-let enrolledVoiceAudioBase64 = null;
-let enrolledVoiceAudioMime = null;
-let resetVoiceAudioBase64 = null;
-let resetVoiceAudioMime = null;
-
-async function startAudioRecording() {
-    try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        let mimeType = 'audio/webm';
-        if (MediaRecorder.isTypeSupported('audio/webm;codecs=opus')) {
-            mimeType = 'audio/webm;codecs=opus';
-        } else if (MediaRecorder.isTypeSupported('audio/webm')) {
-            mimeType = 'audio/webm';
-        } else if (MediaRecorder.isTypeSupported('audio/ogg;codecs=opus')) {
-            mimeType = 'audio/ogg;codecs=opus';
-        } else if (MediaRecorder.isTypeSupported('audio/mp4')) {
-            mimeType = 'audio/mp4';
-        }
-
-        voiceAudioMime = mimeType;
-        audioChunks = [];
-        mediaRecorder = new MediaRecorder(stream, { mimeType });
-
-        mediaRecorder.ondataavailable = (event) => {
-            if (event.data.size > 0) {
-                audioChunks.push(event.data);
-            }
-        };
-
-        mediaRecorder.start();
-        console.log("MediaRecorder started with MIME:", mimeType);
-    } catch (err) {
-        console.error("Error starting audio recording:", err);
-    }
-}
-
-function stopAudioRecording() {
-    return new Promise((resolve) => {
-        if (!mediaRecorder || mediaRecorder.state === 'inactive') {
-            resolve(null);
-            return;
-        }
-
-        mediaRecorder.onstop = async () => {
-            const audioBlob = new Blob(audioChunks, { type: voiceAudioMime });
-            if (mediaRecorder.stream) {
-                mediaRecorder.stream.getTracks().forEach(track => track.stop());
-            }
-
-            const reader = new FileReader();
-            reader.readAsDataURL(audioBlob);
-            reader.onloadend = () => {
-                const base64Data = reader.result.split(',')[1];
-                resolve(base64Data);
-            };
-        };
-
-        mediaRecorder.stop();
-    });
-}
-
 // Speech Recognition & Synthesis Initialization
 const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 if (SpeechRecognition) {
@@ -830,18 +721,6 @@ if (SpeechRecognition) {
         stopSpeechEngine();
         if (activeSpeechMode === 'assistant') {
             micHintText.textContent = `Error: ${event.error}. Try again.`;
-        } else if (activeSpeechMode === 'login') {
-            voiceLoginStatus.className = 'voice-login-status error';
-            voiceLoginStatus.textContent = `Error: ${event.error}`;
-        } else if (activeSpeechMode === 'voice2fa') {
-            voice2FAStatus.className = 'voice-2fa-status error';
-            voice2FAStatus.textContent = `Error: ${event.error}`;
-        } else if (activeSpeechMode === 'dictate_reset_voice') {
-            const badge = document.getElementById('reset-voice-enrollment-badge');
-            if (badge) {
-                badge.className = 'voice-enrollment-badge error';
-                badge.textContent = `Error: ${event.error}`;
-            }
         } else if (activeSpeechMode === 'face_username') {
             faceLoginStatus.className = 'face-login-status error';
             faceLoginStatus.textContent = `Error: ${event.error}`;
@@ -899,20 +778,6 @@ if (SpeechRecognition) {
         const transcript = event.results[0][0].transcript;
         if (activeSpeechMode === 'assistant') {
             handleUserSpeech(transcript);
-        } else if (activeSpeechMode === 'login') {
-            voiceLoginStatus.textContent = "Processing voice print...";
-            const base64Audio = await stopAudioRecording();
-            handleVoiceLogin(transcript, base64Audio);
-        } else if (activeSpeechMode === 'dictate') {
-            const base64Audio = await stopAudioRecording();
-            handleDictatePassphrase(transcript, base64Audio);
-        } else if (activeSpeechMode === 'voice2fa') {
-            voice2FAStatus.textContent = "Processing voice print...";
-            const base64Audio = await stopAudioRecording();
-            handleVoice2FA(transcript, base64Audio);
-        } else if (activeSpeechMode === 'dictate_reset_voice') {
-            const base64Audio = await stopAudioRecording();
-            handleResetVoiceDictate(transcript, base64Audio);
         } else if (activeSpeechMode === 'face_username') {
             handleFaceUsernameSpeech(transcript);
         }
@@ -921,18 +786,9 @@ if (SpeechRecognition) {
     micHintText.textContent = "Speech recognition not supported in this browser. Use Chrome/Edge.";
     micBtn.disabled = true;
     micBtn.style.opacity = '0.5';
-    voiceLoginBtn.disabled = true;
-    voiceLoginBtn.style.opacity = '0.5';
-    dictatePassphraseBtn.disabled = true;
-    dictatePassphraseBtn.style.opacity = '0.5';
     if (faceUsernameMicBtn) {
         faceUsernameMicBtn.disabled = true;
         faceUsernameMicBtn.style.opacity = '0.5';
-    }
-    const dictateResetVoiceBtn = document.getElementById('dictate-reset-voice-btn');
-    if (dictateResetVoiceBtn) {
-        dictateResetVoiceBtn.disabled = true;
-        dictateResetVoiceBtn.style.opacity = '0.5';
     }
 }
 
@@ -944,31 +800,6 @@ function stopSpeechEngine() {
     const activeIndicator = document.querySelector('.voice-active-indicator');
     if (activeIndicator) activeIndicator.classList.remove('listening');
 
-    isVoiceLoginRecording = false;
-    voiceLoginMicWrapper.classList.remove('listening');
-    if (activeSpeechMode === 'login' && voiceLoginStatus.textContent === "Listening to passphrase...") {
-        voiceLoginStatus.textContent = "Tap mic to retry";
-    }
-
-    isDictateRecording = false;
-    dictatePassphraseBtn.classList.remove('listening');
-
-    isResetVoiceRecording = false;
-    const dictateResetVoiceBtn = document.getElementById('dictate-reset-voice-btn');
-    if (dictateResetVoiceBtn) {
-        dictateResetVoiceBtn.classList.remove('listening');
-    }
-
-    isVoice2FARecording = false;
-    if (typeof voice2FAMicBtn !== 'undefined' && voice2FAMicBtn) {
-        voice2FAMicBtn.parentElement.classList.remove('listening');
-        const icon = document.getElementById('voice-2fa-mic-icon');
-        if (icon) icon.className = 'fa-solid fa-microphone';
-    }
-    if (activeSpeechMode === 'voice2fa' && typeof voice2FAStatus !== 'undefined' && voice2FAStatus.textContent === "Listening to passphrase...") {
-        voice2FAStatus.textContent = "Tap mic to retry";
-    }
-
     isFaceUsernameRecording = false;
     if (faceUsernameMicBtn) {
         faceUsernameMicBtn.classList.remove('listening');
@@ -979,18 +810,6 @@ function stopSpeechEngine() {
         }
         if (faceLoginStatus && faceLoginStatus.textContent === "Listening for username...") {
             faceLoginStatus.textContent = "Tap mic to say your username or type it below";
-        }
-    }
-
-    // Stop MediaRecorder if running and discard
-    if (mediaRecorder && mediaRecorder.state !== 'inactive') {
-        try {
-            mediaRecorder.stop();
-            if (mediaRecorder.stream) {
-                mediaRecorder.stream.getTracks().forEach(track => track.stop());
-            }
-        } catch (e) {
-            console.error("Error stopping mediaRecorder during shutdown:", e);
         }
     }
 }
@@ -1105,7 +924,7 @@ loginForm.addEventListener('submit', async (e) => {
         const response = await fetch('/api/login', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ username, password })
+            body: JSON.stringify({ username, password, language: selectedLanguage })
         });
 
         if (!response.ok) {
@@ -1161,7 +980,6 @@ registerForm.addEventListener('submit', async (e) => {
     const username = document.getElementById('register-username').value;
     const password = document.getElementById('register-password').value;
     const mpin = document.getElementById('register-mpin').value;
-    const voicePassphrase = document.getElementById('register-passphrase').value;
     const securityQuestion = document.getElementById('register-question').value;
     const securityAnswer = document.getElementById('register-answer').value;
 
@@ -1170,8 +988,6 @@ registerForm.addEventListener('submit', async (e) => {
         submitBtn.disabled = true;
         submitBtn.textContent = 'Creating your account...';
     }
-
-    // Enrolling voice audio print is now optional, so we bypass this validation.
 
     try {
         const response = await fetch('/api/register', {
@@ -1182,9 +998,6 @@ registerForm.addEventListener('submit', async (e) => {
                 username,
                 password,
                 mpin,
-                voice_passphrase: voicePassphrase,
-                voice_audio_base64: enrolledVoiceAudioBase64,
-                voice_audio_mime: enrolledVoiceAudioMime,
                 security_question: securityQuestion,
                 security_answer: securityAnswer,
                 face_image_base64: capturedFaceBase64,
@@ -1209,14 +1022,7 @@ registerForm.addEventListener('submit', async (e) => {
                 sessionStorage.setItem('accessToken', data.token);
             }
             alert("Account registered successfully!");
-            enrolledVoiceAudioBase64 = null;
-            enrolledVoiceAudioMime = null;
             capturedFaceBase64 = null;
-            const badge = document.getElementById('voice-enrollment-badge');
-            if (badge) {
-                badge.className = 'voice-enrollment-badge';
-                badge.textContent = '';
-            }
             const faceBadge = document.getElementById('face-register-status');
             if (faceBadge) {
                 faceBadge.className = 'face-enrollment-badge';
@@ -1263,7 +1069,6 @@ function clearRememberedUser() {
 
 function syncRememberedUserUI() {
     const remembered = getRememberedUser();
-    const voiceUserInput = document.getElementById('voice-login-username');
     if (remembered) {
         if (rememberedUserLabel) {
             rememberedUserLabel.textContent = `Continue as ${remembered.name}`;
@@ -1272,9 +1077,6 @@ function syncRememberedUserUI() {
         if (faceLoginUsernameGroup) faceLoginUsernameGroup.classList.add('hidden');
         if (faceUsernameConfirm) faceUsernameConfirm.classList.add('hidden');
         pendingSpokenUsernameConfirm = false;
-        if (voiceUserInput && !voiceUserInput.value.trim()) {
-            voiceUserInput.value = remembered.username;
-        }
     } else {
         if (rememberedUserBanner) rememberedUserBanner.classList.add('hidden');
         if (faceLoginUsernameGroup) faceLoginUsernameGroup.classList.remove('hidden');
@@ -1388,112 +1190,7 @@ async function logoutUser() {
 
 // Speech Actions orchestration
 
-// 1. Voice login mic trigger
-voiceLoginBtn.addEventListener('click', async () => {
-    if (!recognition) return;
-    if (isVoiceLoginRecording) {
-        recognition.stop();
-    } else {
-        window.speechSynthesis.cancel();
-        activeSpeechMode = 'login';
-        isVoiceLoginRecording = true;
-        voiceLoginMicWrapper.classList.add('listening');
-        voiceLoginStatus.className = 'voice-login-status';
-        voiceLoginStatus.textContent = "Listening to passphrase...";
-
-        await startAudioRecording();
-        recognition.lang = selectedLanguage;
-        recognition.start();
-    }
-});
-
-// Handle matched voice login transcription
-async function handleVoiceLogin(text, base64Audio) {
-    if (!text || text.trim() === '') {
-        voiceLoginStatus.textContent = "No voice heard. Try again.";
-        return;
-    }
-    voiceLoginStatus.className = 'voice-login-status processing';
-    voiceLoginStatus.textContent = `Verifying passphrase...`;
-
-    const voiceUsername = document.getElementById('voice-login-username').value.trim();
-    if (!voiceUsername) {
-        voiceLoginStatus.className = 'voice-login-status error';
-        voiceLoginStatus.textContent = "Please enter your username first.";
-        return;
-    }
-
-    try {
-        const response = await fetch('/api/voice-login', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                username: voiceUsername || null,
-                passphrase: text,
-                voice_audio_base64: base64Audio,
-                voice_audio_mime: voiceAudioMime
-            })
-        });
-
-        const data = await response.json();
-        if (data.success) {
-            voiceLoginStatus.className = 'voice-login-status success';
-            voiceLoginStatus.textContent = data.message || "Welcome back!";
-            speakText(`Voice verification successful. Welcome back, ${data.name}!`);
-            if (data.token) {
-                sessionStorage.setItem('accessToken', data.token);
-            }
-            setTimeout(() => {
-                loginUser(data.username, data.name);
-            }, 1500);
-        } else {
-            voiceLoginStatus.className = 'voice-login-status error';
-            voiceLoginStatus.textContent = data.message || "Voice print not matched.";
-            speakText(data.message || "Access denied. Voice print not recognized.");
-        }
-    } catch (err) {
-        console.error(err);
-        voiceLoginStatus.className = 'voice-login-status error';
-        voiceLoginStatus.textContent = "Auth server offline.";
-        speakText("Biometric verification server offline.");
-    }
-}
-
-// 2. Dictate voice passphrase in Registration
-dictatePassphraseBtn.addEventListener('click', async () => {
-    if (!recognition) return;
-    if (isDictateRecording) {
-        recognition.stop();
-    } else {
-        window.speechSynthesis.cancel();
-        activeSpeechMode = 'dictate';
-        isDictateRecording = true;
-        dictatePassphraseBtn.classList.add('listening');
-
-        await startAudioRecording();
-        recognition.lang = selectedLanguage;
-        recognition.start();
-    }
-});
-
-function handleDictatePassphrase(text, base64Audio) {
-    if (!text || text.trim() === '') return;
-    const phrase = text.replace(/[.!?]/g, '').trim().toLowerCase();
-    document.getElementById('register-passphrase').value = phrase;
-
-    enrolledVoiceAudioBase64 = base64Audio;
-    enrolledVoiceAudioMime = voiceAudioMime;
-
-    const badge = document.getElementById('voice-enrollment-badge');
-    if (badge) {
-        badge.className = 'voice-enrollment-badge success';
-        badge.innerHTML = '<i class="fa-solid fa-circle-check"></i> Voice print captured successfully!';
-    }
-
-    speakText(`Recorded passphrase and captured voice print successfully.`);
-}
-
-// 3. Main Voice assistant trigger
+// Main Voice assistant trigger
 micBtn.addEventListener('click', () => {
     if (!recognition) return;
 
@@ -2309,95 +2006,6 @@ function formatAssistantResponse(text) {
         .replace(/\n/g, '<br>');
 }
 
-// --- Voice 2FA Verification Flow ---
-
-const voice2FAModal = document.getElementById('voice-2fa-modal');
-const closeVoice2FAModalBtn = document.getElementById('close-voice-2fa-modal');
-const cancelVoice2FABtn = document.getElementById('cancel-voice-2fa-btn');
-const voice2FAMicBtn = document.getElementById('voice-2fa-mic-btn');
-const voice2FAStatus = document.getElementById('voice-2fa-status');
-const voice2FAPassphrasePrompt = document.getElementById('voice-2fa-passphrase-prompt');
-
-const hideVoice2FAModal = () => {
-    voice2FAModal.classList.add('hidden');
-    stopSpeechEngine();
-    pending2FAUser = null;
-};
-
-if (closeVoice2FAModalBtn) closeVoice2FAModalBtn.addEventListener('click', hideVoice2FAModal);
-if (cancelVoice2FABtn) cancelVoice2FABtn.addEventListener('click', hideVoice2FAModal);
-
-voice2FAModal.addEventListener('click', (e) => {
-    if (e.target === voice2FAModal) {
-        hideVoice2FAModal();
-    }
-});
-
-voice2FAMicBtn.addEventListener('click', async () => {
-    if (!recognition) return;
-    if (isVoice2FARecording) {
-        recognition.stop();
-    } else {
-        window.speechSynthesis.cancel();
-        activeSpeechMode = 'voice2fa';
-        isVoice2FARecording = true;
-        voice2FAMicBtn.parentElement.classList.add('listening');
-        const icon = document.getElementById('voice-2fa-mic-icon');
-        if (icon) icon.className = 'fa-solid fa-square';
-        voice2FAStatus.className = 'voice-2fa-status';
-        voice2FAStatus.textContent = "Listening to passphrase...";
-
-        await startAudioRecording();
-        recognition.lang = selectedLanguage;
-        recognition.start();
-    }
-});
-
-async function handleVoice2FA(text, base64Audio) {
-    if (!text || text.trim() === '') {
-        voice2FAStatus.textContent = "No voice heard. Try again.";
-        return;
-    }
-    voice2FAStatus.className = 'voice-2fa-status processing';
-    voice2FAStatus.textContent = `Verifying passphrase...`;
-
-    try {
-        const response = await fetch('/api/voice-login', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                username: pending2FAUser.username,
-                passphrase: text,
-                voice_audio_base64: base64Audio,
-                voice_audio_mime: voiceAudioMime
-            })
-        });
-
-        const data = await response.json();
-        if (data.success) {
-            voice2FAStatus.className = 'voice-2fa-status success';
-            voice2FAStatus.textContent = data.message || "Voice verified!";
-            speakText(`Voice verification successful. Welcome back, ${data.name}!`);
-            if (data.token) {
-                sessionStorage.setItem('accessToken', data.token);
-            }
-            setTimeout(() => {
-                hideVoice2FAModal();
-                loginUser(data.username, data.name);
-            }, 1500);
-        } else {
-            voice2FAStatus.className = 'voice-2fa-status error';
-            voice2FAStatus.textContent = data.message || "Voice print mismatch.";
-            speakText(data.message || "Access denied. Voice print not recognized.");
-        }
-    } catch (err) {
-        console.error(err);
-        voice2FAStatus.className = 'voice-2fa-status error';
-        voice2FAStatus.textContent = "Auth server offline.";
-        speakText("Biometric verification server offline.");
-    }
-}
-
 // --- Password Reset & Settings UI Logic ---
 const resetPasswordModal = document.getElementById('reset-password-modal');
 const closeResetModalBtn = document.getElementById('close-reset-modal');
@@ -2535,176 +2143,6 @@ if (resetPasswordForm) {
                 if (currentUser) {
                     logoutUser();
                 }
-            }
-        } catch (err) {
-            console.error(err);
-            alert("Error communicating with server.");
-        }
-    });
-}
-
-// --- Voice Phrase Reset Section ---
-const resetVoiceModal = document.getElementById('reset-voice-modal');
-const closeVoiceModalBtn = document.getElementById('close-voice-modal');
-const cancelVoiceResetBtn = document.getElementById('cancel-voice-reset-btn');
-const dropdownResetVoiceBtn = document.getElementById('dropdown-reset-voice-btn');
-const resetVoiceForm = document.getElementById('reset-voice-form');
-const dictateResetVoiceBtn = document.getElementById('dictate-reset-voice-btn');
-
-const resetVoiceUsernameInput = document.getElementById('reset-voice-username');
-const resetVoiceQuestionText = document.getElementById('reset-voice-question-text');
-const resetVoiceAnswerInput = document.getElementById('reset-voice-answer');
-const resetVoicePassphraseInput = document.getElementById('reset-voice-passphrase');
-const resetVoiceEnrollmentBadge = document.getElementById('reset-voice-enrollment-badge');
-
-const showResetVoiceModal = () => {
-    if (resetVoiceModal) {
-        resetVoiceModal.classList.remove('hidden');
-    }
-    if (resetVoiceForm) {
-        resetVoiceForm.reset();
-    }
-    if (resetVoiceEnrollmentBadge) {
-        resetVoiceEnrollmentBadge.className = 'voice-enrollment-badge';
-        resetVoiceEnrollmentBadge.innerHTML = '';
-    }
-    resetVoiceAudioBase64 = null;
-    resetVoiceAudioMime = null;
-
-    if (currentUser) {
-        if (resetVoiceUsernameInput) resetVoiceUsernameInput.value = currentUser.username;
-        // Fetch security question
-        fetchVoiceResetSecurityQuestion(currentUser.username);
-    }
-};
-
-const hideResetVoiceModal = () => {
-    if (resetVoiceModal) {
-        resetVoiceModal.classList.add('hidden');
-    }
-    stopSpeechEngine();
-};
-
-if (dropdownResetVoiceBtn) dropdownResetVoiceBtn.addEventListener('click', () => {
-    showResetVoiceModal();
-    // Dismiss settings dropdown
-    if (settingsDropdown) settingsDropdown.classList.add('hidden');
-});
-
-if (closeVoiceModalBtn) closeVoiceModalBtn.addEventListener('click', hideResetVoiceModal);
-if (cancelVoiceResetBtn) cancelVoiceResetBtn.addEventListener('click', hideResetVoiceModal);
-
-if (resetVoiceModal) {
-    resetVoiceModal.addEventListener('click', (e) => {
-        if (e.target === resetVoiceModal) {
-            hideResetVoiceModal();
-        }
-    });
-}
-
-async function fetchVoiceResetSecurityQuestion(username) {
-    try {
-        const response = await fetch(`/api/forgot-password/get-question?username=${encodeURIComponent(username)}`);
-        if (!response.ok) {
-            const err = await response.json();
-            alert(err.detail || "Failed to fetch security question.");
-            return;
-        }
-
-        const data = await response.json();
-        if (data.success) {
-            if (resetVoiceQuestionText) resetVoiceQuestionText.textContent = data.question;
-        }
-    } catch (err) {
-        console.error(err);
-        alert("Error connecting to server.");
-    }
-}
-
-// Dictate button for Reset Voice Phrase modal
-if (dictateResetVoiceBtn) {
-    dictateResetVoiceBtn.addEventListener('click', async () => {
-        if (!recognition) return;
-        if (isResetVoiceRecording) {
-            recognition.stop();
-        } else {
-            window.speechSynthesis.cancel();
-            activeSpeechMode = 'dictate_reset_voice';
-            isResetVoiceRecording = true;
-            dictateResetVoiceBtn.classList.add('listening');
-
-            if (resetVoiceEnrollmentBadge) {
-                resetVoiceEnrollmentBadge.className = 'voice-enrollment-badge info';
-                resetVoiceEnrollmentBadge.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Listening for passphrase...';
-            }
-
-            await startAudioRecording();
-            recognition.lang = selectedLanguage;
-            recognition.start();
-        }
-    });
-}
-
-function handleResetVoiceDictate(text, base64Audio) {
-    if (!text || text.trim() === '') return;
-    const phrase = text.replace(/[.!?]/g, '').trim().toLowerCase();
-    if (resetVoicePassphraseInput) resetVoicePassphraseInput.value = phrase;
-
-    resetVoiceAudioBase64 = base64Audio;
-    resetVoiceAudioMime = voiceAudioMime;
-
-    if (resetVoiceEnrollmentBadge) {
-        resetVoiceEnrollmentBadge.className = 'voice-enrollment-badge success';
-        resetVoiceEnrollmentBadge.innerHTML = '<i class="fa-solid fa-circle-check"></i> Voice print captured successfully!';
-    }
-
-    speakText(`Recorded passphrase and captured voice print successfully.`);
-}
-
-if (resetVoiceForm) {
-    resetVoiceForm.addEventListener('submit', async (e) => {
-        e.preventDefault();
-
-        const username = resetVoiceUsernameInput ? resetVoiceUsernameInput.value.trim() : '';
-        const answer = resetVoiceAnswerInput ? resetVoiceAnswerInput.value.trim() : '';
-        const newPhrase = resetVoicePassphraseInput ? resetVoicePassphraseInput.value.trim() : '';
-        const mpinEl = document.getElementById('reset-voice-mpin');
-        const mpin = mpinEl ? mpinEl.value : '';
-
-        if (!username || !answer || !newPhrase || !mpin) {
-            alert("All fields are required.");
-            return;
-        }
-
-        // New voice print recording is optional, so we bypass this validation.
-
-        try {
-            const response = await fetchWithAuth('/api/settings/reset-voice', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    username: username,
-                    security_answer: answer,
-                    mpin: mpin,
-                    new_voice_phrase: newPhrase,
-                    voice_audio_base64: resetVoiceAudioBase64,
-                    voice_audio_mime: resetVoiceAudioMime
-                })
-            });
-
-            if (!response.ok) {
-                const err = await response.json();
-                alert(err.detail || "Failed to reset voice phrase.");
-                return;
-            }
-
-            const data = await response.json();
-            if (data.success) {
-                alert("Voice phrase reset successfully!");
-                if (resetVoiceAnswerInput) resetVoiceAnswerInput.value = '';
-                if (resetVoicePassphraseInput) resetVoicePassphraseInput.value = '';
-                if (mpinEl) mpinEl.value = '';
-                hideResetVoiceModal();
             }
         } catch (err) {
             console.error(err);
@@ -3687,11 +3125,9 @@ async function startFaceLoginCamera() {
 if (rememberedNotYouBtn) {
     rememberedNotYouBtn.addEventListener('click', () => {
         clearRememberedUser();
-        const voiceUserInput = document.getElementById('voice-login-username');
-        if (voiceUserInput) voiceUserInput.value = '';
         if (faceLoginUsername) faceLoginUsername.value = '';
         faceLoginStatus.className = 'face-login-status';
-        faceLoginStatus.textContent = 'Or start camera to begin face login';
+        faceLoginStatus.textContent = 'Start camera to begin face login';
         syncRememberedUserUI();
     });
 }

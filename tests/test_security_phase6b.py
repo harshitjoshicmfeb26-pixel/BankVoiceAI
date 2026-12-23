@@ -211,7 +211,14 @@ def test_per_user_rate_limits_and_retry_after_headers(client, monkeypatch):
 
 
 def test_audit_event_append_only_trigger_forbidden_key_stripping_and_resilience(client, monkeypatch, caplog):
-    # X-Forwarded-For extraction
+    # Without TRUSTED_PROXY, spoofed X-Forwarded-For must be ignored (socket host used instead)
+    monkeypatch.delenv("TRUSTED_PROXY", raising=False)
+    _login_alice(client, headers={"X-Forwarded-For": "203.0.113.42, 10.0.0.2"})
+    login_rows = _fetch_audit_events("login_success")
+    assert login_rows[-1]["client_ip"] != "203.0.113.42"
+
+    # With TRUSTED_PROXY=true, X-Forwarded-For extraction reads the client IP
+    monkeypatch.setenv("TRUSTED_PROXY", "true")
     _login_alice(client, headers={"X-Forwarded-For": "203.0.113.42, 10.0.0.2"})
     login_rows = _fetch_audit_events("login_success")
     assert login_rows[-1]["client_ip"] == "203.0.113.42"
@@ -281,11 +288,9 @@ def test_audit_records_all_transfer_reset_auth_and_lockout_events(client, monkey
         session.add(alice)
         session.commit()
 
-    # 1. Auth success/failed across password, voice, face
+    # 1. Auth success/failed across password and face
     client.post("/api/login", json={"username": "alice", "password": "wrong"})
     token = _login_alice(client)
-    client.post("/api/voice-login", json={"username": "alice", "passphrase": "completely wrong phrase here"})
-    client.post("/api/voice-login", json={"username": "alice", "passphrase": "my voice is my secure password"})
 
     frame = _make_dummy_frame()
     _stub_face_verify(monkeypatch, identity_passed=False, liveness_passed=True, reason="identity_mismatch")
@@ -377,7 +382,7 @@ def test_audit_records_all_transfer_reset_auth_and_lockout_events(client, monkey
     )
     assert qt_ok.status_code == 200
 
-    # Settings resets: voice_reset, face_reset, password_reset
+    # Settings resets: face_reset, password_reset
     monkeypatch.setattr(
         "routers.auth._compute_face_embedding_for_enrollment",
         lambda _b64: _async_return(([0.1] * 128, SFACE_MODEL_VERSION)),
@@ -388,16 +393,6 @@ def test_audit_records_all_transfer_reset_auth_and_lockout_events(client, monkey
         headers={"Authorization": f"Bearer {token}"},
         json={"username": "alice", "recipient_username": "bob", "amount": 50, "source_account": "savings", "mpin": "1111"},
     )
-    assert client.post(
-        "/api/settings/reset-voice",
-        headers={"Authorization": f"Bearer {token}"},
-        json={
-            "username": "alice",
-            "security_answer": "Spot",
-            "mpin": "1111",
-            "new_voice_phrase": "new secure voice phrase",
-        },
-    ).status_code == 200
     assert client.post(
         "/api/settings/reset-face",
         headers={"Authorization": f"Bearer {token}"},
@@ -432,7 +427,6 @@ def test_audit_records_all_transfer_reset_auth_and_lockout_events(client, monkey
         "transfer_cancelled",
         "transfer_expired",
         "quick_transfer",
-        "voice_reset",
         "face_reset",
         "password_reset",
         "lockout_started",

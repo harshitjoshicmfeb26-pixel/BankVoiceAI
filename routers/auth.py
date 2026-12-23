@@ -1,16 +1,12 @@
-import os
-import re
-import math
-import base64
 import hashlib
 import logging
-import time
-import datetime
+import math
 from typing import Optional
+import datetime
 import utils
-from PIL import Image
 from fastapi import APIRouter, HTTPException, Depends, Header, Request
 from fastapi.concurrency import run_in_threadpool
+from PIL import Image
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
@@ -25,17 +21,23 @@ from face_verification import (
     extract_face_with_box as _extract_face_with_box,
 )
 from models import UserTable, TransactionTable
-from assistant import client
 from password_policy import PasswordPolicyError, validate_mpin, validate_password
 from rate_limit import (
     FACE_LOGIN_RATE_LIMIT_MAX,
     FACE_LOGIN_RATE_LIMIT_WINDOW_SECONDS,
+    IP_AUTH_RATE_LIMIT_MAX,
+    IP_AUTH_RATE_LIMIT_WINDOW_SECONDS,
+    IP_FORGOT_PASSWORD_RATE_LIMIT_MAX,
+    IP_FORGOT_PASSWORD_RATE_LIMIT_WINDOW_SECONDS,
+    IP_REGISTER_RATE_LIMIT_MAX,
+    IP_REGISTER_RATE_LIMIT_WINDOW_SECONDS,
     LOGIN_RATE_LIMIT_MAX,
     LOGIN_RATE_LIMIT_WINDOW_SECONDS,
+    enforce_ip_rate_limit,
     enforce_rate_limit,
 )
 from state_store import get_state_store
-from google.genai import types
+from translations import get_translated_message
 from inference import (
     SFACE_MODEL_VERSION,
     NoFaceDetectedError,
@@ -44,7 +46,6 @@ from utils import (
     FACE_MAX_FAILURES,
     check_answer_with_lockout,
     check_mpin_with_lockout,
-    check_passphrase_similarity,
     create_access_token,
     extract_token_revocation_info,
     get_current_user,
@@ -58,11 +59,9 @@ from utils import (
 from schemas import (
     LoginRequest,
     RegisterRequest,
-    VoiceLoginRequest,
     ResetPasswordRequest,
-    ResetVoiceRequest,
     FaceLoginRequest,
-    ResetFaceRequest
+    ResetFaceRequest,
 )
 
 router = APIRouter()
@@ -81,8 +80,9 @@ _LEGACY_SECURITY_QUESTIONS = {
     "david": DEFAULT_SECURITY_QUESTIONS[3],
     "emma": DEFAULT_SECURITY_QUESTIONS[4],
 }
-_DUMMY_ANSWER_HASH = hash_credential("__dummy_security_answer__")
-_RESET_ERROR_DETAIL = "Incorrect username or security answer."
+_DUMMY_PASSWORD_HASH = hash_credential("__dummy_password__", kind="password")
+_DUMMY_ANSWER_HASH = hash_credential("__dummy_security_answer__", kind="answer")
+_logger = logging.getLogger("bankvoiceai.auth")
 
 
 def _deterministic_fallback_question(username: str) -> str:
@@ -97,12 +97,20 @@ def _persist_migrated_credential(session: Session, user: UserTable, field: str, 
     session.commit()
 
 
-def _verify_answer_and_mpin(session: Session, user: UserTable, security_answer: str, mpin: str) -> None:
+def _verify_answer_and_mpin(
+    session: Session,
+    user: UserTable,
+    security_answer: str,
+    mpin: str,
+    *,
+    answer_mismatch_detail: str = "Incorrect username or security answer.",
+) -> None:
     check_answer_with_lockout(
         session,
         user,
         security_answer,
         on_success_callback=lambda h: _persist_migrated_credential(session, user, "security_answer", h),
+        mismatch_detail=answer_mismatch_detail,
     )
     check_mpin_with_lockout(
         session,
@@ -119,6 +127,16 @@ async def login_endpoint(
     session: Session = Depends(get_db_session),
 ):
     username = request.username.lower().strip()
+    auth_lang = request.language or "en-in"
+    enforce_ip_rate_limit(
+        bucket="ip_auth",
+        limit=IP_AUTH_RATE_LIMIT_MAX,
+        window_seconds=IP_AUTH_RATE_LIMIT_WINDOW_SECONDS,
+        endpoint="/api/login",
+        username=username,
+        channel="web",
+        request=http_request,
+    )
     enforce_rate_limit(
         bucket="login",
         username=username,
@@ -128,17 +146,20 @@ async def login_endpoint(
         channel="web",
         request=http_request,
     )
-    user = session.exec(select(UserTable).where(UserTable.username == username)).first()
-    
-    from utils import verify_credential
+    user = session.exec(select(UserTable).where(UserTable.username == username)).first() if username else None
+
     def save_pwd_hash(hashed):
         user.password = hashed
         session.add(user)
         session.commit()
-        
-    if user and verify_credential(request.password, user.password, on_success_callback=save_pwd_hash):
+
+    if user and verify_credential(
+        request.password,
+        user.password,
+        kind="password",
+        on_success_callback=save_pwd_hash,
+    ):
         get_state_store().clear_chat_history(username)
-        from utils import create_access_token
         token = create_access_token(username)
         record_audit_event(
             "login_success",
@@ -151,16 +172,26 @@ async def login_endpoint(
             "success": True,
             "token": token,
             "username": username,
-            "name": user.name
+            "name": user.name,
         }
+
+    if not user:
+        # Constant-ish Argon2id work on unknown usernames so timing does not leak existence
+        verify_credential(request.password, _DUMMY_PASSWORD_HASH, kind="password")
+        _logger.warning("Password login failed: unknown username '%s'", username or "<empty>")
+        failure_reason = "missing_username" if not username else "unknown_user"
+    else:
+        _logger.warning("Password login failed: invalid credentials for '%s'", username)
+        failure_reason = "invalid_credentials"
+
     record_audit_event(
         "login_failed",
         username=username or None,
         channel="web",
         request=http_request,
-        details={"method": "password", "reason": "invalid_credentials"},
+        details={"method": "password", "reason": failure_reason},
     )
-    raise HTTPException(status_code=401, detail="Invalid username or password.")
+    raise HTTPException(status_code=401, detail=get_translated_message("login_failed", auth_lang))
 
 
 @router.post("/api/logout")
@@ -182,8 +213,21 @@ async def logout_endpoint(
     return {"success": True}
 
 @router.post("/api/register")
-async def register_endpoint(request: RegisterRequest, session: Session = Depends(get_db_session)):
+async def register_endpoint(
+    request: RegisterRequest,
+    http_request: Request,
+    session: Session = Depends(get_db_session),
+):
     username = request.username.lower().strip()
+    enforce_ip_rate_limit(
+        bucket="ip_register",
+        limit=IP_REGISTER_RATE_LIMIT_MAX,
+        window_seconds=IP_REGISTER_RATE_LIMIT_WINDOW_SECONDS,
+        endpoint="/api/register",
+        username=username,
+        channel="web",
+        request=http_request,
+    )
     if not username:
         raise HTTPException(status_code=400, detail="Username cannot be empty.")
     if "<" in username or ">" in username:
@@ -221,6 +265,10 @@ async def register_endpoint(request: RegisterRequest, session: Session = Depends
     if not request.security_answer or not request.security_answer.strip():
         raise HTTPException(status_code=400, detail="Security answer is required.")
     
+    # Public registration necessarily tells a claimant when a chosen username is taken;
+    # this is acceptable because account enumeration on auth routes is blocked (uniform
+    # errors on login, face-login, forgot-password, and settings) and /api/register is
+    # additionally throttled by a strict per-IP hourly rate limit.
     user_exists = session.exec(select(UserTable).where(UserTable.username == username)).first()
     if user_exists:
         raise HTTPException(status_code=400, detail="Username already exists.")
@@ -237,18 +285,16 @@ async def register_endpoint(request: RegisterRequest, session: Session = Depends
     if request.face_image_base64:
         face_embedding, face_model_version = await _compute_face_embedding_for_enrollment(request.face_image_base64)
         
-    from utils import hash_credential
     try:
         new_user = UserTable(
             username=username,
-            password=hash_credential(validated_password),
+            password=hash_credential(validated_password, kind="password"),
             name=request.name,
-            voice_passphrase=request.voice_passphrase,
-            mpin=hash_credential(validated_mpin),
+            mpin=hash_credential(validated_mpin, kind="mpin"),
             savings_balance_paise=initial_savings_paise,
             checking_balance_paise=initial_checking_paise,
             security_question=request.security_question.strip(),
-            security_answer=hash_credential(request.security_answer.strip()),
+            security_answer=hash_credential(request.security_answer.strip(), kind="answer"),
             face_image=None,
             face_embedding=face_embedding,
             face_model_version=face_model_version,
@@ -285,22 +331,6 @@ async def register_endpoint(request: RegisterRequest, session: Session = Depends
             session.add_all(opening_txs)
         session.commit()
         
-        # Save voice print if provided
-        if request.voice_audio_base64:
-            os.makedirs("voices", exist_ok=True)
-            ext = "webm"
-            if request.voice_audio_mime:
-                if "wav" in request.voice_audio_mime:
-                    ext = "wav"
-                elif "ogg" in request.voice_audio_mime:
-                    ext = "ogg"
-                elif "mp4" in request.voice_audio_mime:
-                    ext = "mp4"
-            filepath = f"voices/{username}_enroll.{ext}"
-            audio_bytes = base64.b64decode(request.voice_audio_base64)
-            with open(filepath, "wb") as f:
-                f.write(audio_bytes)
-        
         token = create_access_token(username)
         return {
             "success": True,
@@ -315,123 +345,6 @@ async def register_endpoint(request: RegisterRequest, session: Session = Depends
         session.rollback()
         logging.exception("Unexpected database error during registration for username '%s'", username)
         raise HTTPException(status_code=500, detail="Registration failed. Please try again.")
-
-@router.post("/api/voice-login")
-async def voice_login_endpoint(
-    request: VoiceLoginRequest,
-    http_request: Request,
-    session: Session = Depends(get_db_session),
-):
-    spoken = request.passphrase.lower().strip()
-    
-    if not request.username or not request.username.strip():
-        record_audit_event(
-            "login_failed",
-            username=None,
-            channel="voice",
-            request=http_request,
-            details={"method": "voice", "reason": "missing_username"},
-        )
-        return {
-            "success": False,
-            "message": "Please enter your username to log in with voice."
-        }
-        
-    username_clean = request.username.lower().strip()
-    now_ts = datetime.datetime.now().timestamp()
-    
-    # Rate limit check: max 5 failed attempts per 5-minute rolling window
-    store = get_state_store()
-    if store.count_voice_attempts(username_clean, now_ts=now_ts) >= 5:
-        record_audit_event(
-            "rate_limited",
-            username=username_clean,
-            channel="voice",
-            request=http_request,
-            details={"endpoint": "/api/voice-login"},
-        )
-        record_audit_event(
-            "login_failed",
-            username=username_clean,
-            channel="voice",
-            request=http_request,
-            details={"method": "voice", "reason": "rate_limited"},
-        )
-        return {
-            "success": False,
-            "message": "Too many failed voice login attempts. Please wait 5 minutes before trying again."
-        }
-        
-    # Minimum spoken length validation
-    if len(spoken) < 6:
-        store.record_voice_attempt(username_clean, now_ts=now_ts)
-        record_audit_event(
-            "login_failed",
-            username=username_clean,
-            channel="voice",
-            request=http_request,
-            details={"method": "voice", "reason": "passphrase_too_short"},
-        )
-        return {
-            "success": False,
-            "message": "Spoken passphrase is too short. Please speak your full registered passphrase."
-        }
-        
-    user = session.exec(select(UserTable).where(UserTable.username == username_clean)).first()
-    if not user:
-        store.record_voice_attempt(username_clean, now_ts=now_ts)
-        record_audit_event(
-            "login_failed",
-            username=username_clean,
-            channel="voice",
-            request=http_request,
-            details={"method": "voice", "reason": "user_not_found"},
-        )
-        return {
-            "success": False,
-            "message": "User not found."
-        }
-        
-    if not user.voice_passphrase or not check_passphrase_similarity(user.voice_passphrase, spoken):
-        store.record_voice_attempt(username_clean, now_ts=now_ts)
-        record_audit_event(
-            "login_failed",
-            username=username_clean,
-            channel="voice",
-            request=http_request,
-            details={"method": "voice", "reason": "passphrase_mismatch"},
-        )
-        return {
-            "success": False,
-            "message": "Voice passphrase not matched."
-        }
-        
-    # Clear rate limit attempts upon successful verification
-    store.clear_voice_attempts(username_clean)
-    matched_user = user
-    username = matched_user.username
-    
-    # Bypassing voice biometric verification as requested.
-    # We rely on passphrase similarity match alone.
-    print(f"Bypassing voice biometric verification for '{username}' (passphrase matched).", flush=True)
-        
-    store.clear_chat_history(username)
-    from utils import create_access_token
-    token = create_access_token(username)
-    record_audit_event(
-        "login_success",
-        username=username,
-        channel="voice",
-        request=http_request,
-        details={"method": "voice"},
-    )
-    return {
-        "success": True,
-        "token": token,
-        "username": username,
-        "name": matched_user.name,
-        "message": "Voice verified successfully!"
-    }
 
 @router.get("/api/forgot-password/get-question")
 async def get_security_question_endpoint(username: str, session: Session = Depends(get_db_session)):
@@ -452,16 +365,29 @@ async def reset_password_endpoint(
     session: Session = Depends(get_db_session),
 ):
     username = request.username.lower().strip()
+    auth_lang = request.language or "en-in"
+    enforce_ip_rate_limit(
+        bucket="ip_forgot_password",
+        limit=IP_FORGOT_PASSWORD_RATE_LIMIT_MAX,
+        window_seconds=IP_FORGOT_PASSWORD_RATE_LIMIT_WINDOW_SECONDS,
+        endpoint="/api/forgot-password/reset",
+        username=username,
+        channel="web",
+        request=http_request,
+    )
+    mismatch_detail = get_translated_message("reset_verification_failed", auth_lang)
     user = session.exec(select(UserTable).where(UserTable.username == username)).first()
     if not user:
-        verify_credential(request.security_answer, _DUMMY_ANSWER_HASH)
-        raise HTTPException(status_code=400, detail=_RESET_ERROR_DETAIL)
+        verify_credential(request.security_answer, _DUMMY_ANSWER_HASH, kind="answer")
+        _logger.warning("Password reset verification failed: unknown username '%s'", username or "<empty>")
+        raise HTTPException(status_code=400, detail=mismatch_detail)
 
     check_answer_with_lockout(
         session,
         user,
         request.security_answer,
         on_success_callback=lambda h: _persist_migrated_credential(session, user, "security_answer", h),
+        mismatch_detail=mismatch_detail,
     )
 
     try:
@@ -469,12 +395,12 @@ async def reset_password_endpoint(
             request.new_password,
             username=username,
             display_name=user.name,
-            language=request.language or "en-in",
+            language=auth_lang,
         )
     except PasswordPolicyError as exc:
         raise HTTPException(status_code=400, detail=exc.message)
 
-    user.password = hash_credential(validated_new_password)
+    user.password = hash_credential(validated_new_password, kind="password")
     session.add(user)
     session.commit()
 
@@ -486,53 +412,6 @@ async def reset_password_endpoint(
         details={},
     )
     return {"success": True, "message": "Password reset successfully."}
-
-
-@router.post("/api/settings/reset-voice")
-async def reset_voice_endpoint(
-    request: ResetVoiceRequest, 
-    http_request: Request,
-    session: Session = Depends(get_db_session),
-    current_user: str = Depends(get_current_user)
-):
-    username = request.username.lower().strip()
-    if username != current_user:
-        raise HTTPException(status_code=403, detail="Forbidden: You cannot modify other users' settings.")
-        
-    user = session.exec(select(UserTable).where(UserTable.username == username)).first()
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found.")
-        
-    _verify_answer_and_mpin(session, user, request.security_answer, request.mpin)
-        
-    user.voice_passphrase = request.new_voice_phrase.strip()
-    session.add(user)
-    session.commit()
-    
-    # Save new voice print if provided
-    if request.voice_audio_base64:
-        os.makedirs("voices", exist_ok=True)
-        ext = "webm"
-        if request.voice_audio_mime:
-            if "wav" in request.voice_audio_mime:
-                ext = "wav"
-            elif "ogg" in request.voice_audio_mime:
-                ext = "ogg"
-            elif "mp4" in request.voice_audio_mime:
-                ext = "mp4"
-        filepath = f"voices/{username}_enroll.{ext}"
-        audio_bytes = base64.b64decode(request.voice_audio_base64)
-        with open(filepath, "wb") as f:
-            f.write(audio_bytes)
-            
-    record_audit_event(
-        "voice_reset",
-        username=username,
-        channel="web",
-        request=http_request,
-        details={},
-    )
-    return {"success": True, "message": "Voice phrase reset successfully."}
 
 face_analyzer = None
 passive_liveness_checker = None
@@ -644,13 +523,18 @@ def _raise_face_locked(secs_remaining: int) -> None:
     )
 
 
-def _handle_face_verification_failure(session: Session, username_clean: str) -> None:
+def _handle_face_verification_failure(
+    session: Session,
+    username_clean: str,
+    *,
+    fail_detail: str = "Face verification failed.",
+) -> None:
     new_failures = register_face_failure(session, username_clean)
     if new_failures >= FACE_MAX_FAILURES:
         refreshed = session.exec(select(UserTable).where(UserTable.username == username_clean)).first()
         _, secs_remaining = is_face_locked(refreshed)
         _raise_face_locked(secs_remaining)
-    raise HTTPException(status_code=401, detail="Face verification failed.")
+    raise HTTPException(status_code=401, detail=fail_detail)
 
 
 @router.post("/api/face-login")
@@ -660,6 +544,18 @@ async def face_login_endpoint(
     session: Session = Depends(get_db_session),
 ):
     username_clean = request.username.lower().strip()
+    auth_lang = request.language or "en-in"
+    face_fail_detail = get_translated_message("face_verification_failed", auth_lang)
+
+    enforce_ip_rate_limit(
+        bucket="ip_auth",
+        limit=IP_AUTH_RATE_LIMIT_MAX,
+        window_seconds=IP_AUTH_RATE_LIMIT_WINDOW_SECONDS,
+        endpoint="/api/face-login",
+        username=username_clean,
+        channel="face",
+        request=http_request,
+    )
     enforce_rate_limit(
         bucket="face_login",
         username=username_clean,
@@ -681,13 +577,13 @@ async def face_login_endpoint(
 
     if not username_clean:
         _audit_face_fail("missing_username")
-        raise HTTPException(status_code=401, detail="Face verification failed.")
+        raise HTTPException(status_code=401, detail=face_fail_detail)
 
     user = session.exec(select(UserTable).where(UserTable.username == username_clean)).first()
     if not user:
         _face_logger.warning("Face login failed: unknown username '%s'", username_clean)
         _audit_face_fail("unknown_user")
-        raise HTTPException(status_code=401, detail="Face verification failed.")
+        raise HTTPException(status_code=401, detail=face_fail_detail)
 
     locked, secs_remaining = is_face_locked(user)
     if locked:
@@ -711,14 +607,14 @@ async def face_login_endpoint(
     if res.reason == "no_current_embedding":
         _face_logger.warning("no current face embedding for '%s' (needs re-enrolment)", username_clean)
         _audit_face_fail("no_current_embedding")
-        raise HTTPException(status_code=401, detail="Face verification failed.")
+        raise HTTPException(status_code=401, detail=face_fail_detail)
     if res.reason in {"model_unavailable", "model_error"}:
         _audit_face_fail("model_unavailable")
         raise HTTPException(status_code=503, detail="Face login is temporarily unavailable.")
     if res.reason == "no_face_detected":
         _face_logger.info("No face detected in any live frame for user '%s'", username_clean)
         _audit_face_fail("no_face_detected")
-        _handle_face_verification_failure(session, username_clean)
+        _handle_face_verification_failure(session, username_clean, fail_detail=face_fail_detail)
     if res.reason == "face_too_small":
         w_px = res.image_size[0] if res.image_size else 0
         h_px = res.image_size[1] if res.image_size else 0
@@ -779,25 +675,33 @@ async def face_login_endpoint(
         }
 
     _audit_face_fail("identity_mismatch")
-    _handle_face_verification_failure(session, username_clean)
+    _handle_face_verification_failure(session, username_clean, fail_detail=face_fail_detail)
 
 
 @router.post("/api/settings/reset-face")
 async def reset_face_endpoint(
-    request: ResetFaceRequest, 
+    request: ResetFaceRequest,
     http_request: Request,
     session: Session = Depends(get_db_session),
-    current_user: str = Depends(get_current_user)
+    current_user: str = Depends(get_current_user),
 ):
     username = request.username.lower().strip()
     if username != current_user:
         raise HTTPException(status_code=403, detail="Forbidden: You cannot modify other users' settings.")
-        
+
     user = session.exec(select(UserTable).where(UserTable.username == username)).first()
     if not user:
-        raise HTTPException(status_code=404, detail="User not found.")
-        
-    _verify_answer_and_mpin(session, user, request.security_answer, request.mpin)
+        _logger.warning("Reset face denied: JWT subject '%s' not found in database", username)
+        raise HTTPException(status_code=403, detail="Forbidden: You cannot modify other users' settings.")
+
+    auth_lang = request.language or "en-in"
+    _verify_answer_and_mpin(
+        session,
+        user,
+        request.security_answer,
+        request.mpin,
+        answer_mismatch_detail=get_translated_message("reset_verification_failed", auth_lang),
+    )
     face_embedding, face_model_version = await _compute_face_embedding_for_enrollment(request.face_image_base64)
         
     user.face_embedding = face_embedding

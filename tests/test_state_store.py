@@ -132,7 +132,7 @@ def test_atomic_claim_concurrent_and_id_mismatch(backend):
 
 
 @pytest.mark.parametrize("backend", ["memory", "fakeredis"])
-def test_face_failures_increment_and_voice_attempt_window(backend):
+def test_face_failures_increment_and_rate_limit(backend):
     store, _ = _make_store(backend)
     store.set_pending_transfer(
         "alice",
@@ -144,16 +144,12 @@ def test_face_failures_increment_and_voice_attempt_window(backend):
     assert store.increment_pending_face_failures("alice", "pid-ff") == 2
     assert store.get_pending_transfer("alice")["face_failures"] == 2
 
-    # Voice attempt rolling 300s window
-    base_ts = time.time() - 500.0
-    assert store.record_voice_attempt("alice", now_ts=base_ts, window_seconds=300) == 1
-    assert store.record_voice_attempt("alice", now_ts=base_ts + 10.0, window_seconds=300) == 2
-    # 350s later, those old entries have fallen outside the 300s window
-    assert store.count_voice_attempts("alice", now_ts=base_ts + 350.0, window_seconds=300) == 0
-    assert store.record_voice_attempt("alice", now_ts=base_ts + 350.0, window_seconds=300) == 1
-    assert store.record_voice_attempt("alice", now_ts=base_ts + 350.0, window_seconds=300) == 2
-    store.clear_voice_attempts("alice")
-    assert store.count_voice_attempts("alice", now_ts=base_ts + 351.0, window_seconds=300) == 0
+    # Rate limit counter enforced on both memory and redis backends
+    assert store.hit_rate_limit(bucket="ip_auth", subject="198.51.100.9", limit=2, window_seconds=60)[0] is True
+    assert store.hit_rate_limit(bucket="ip_auth", subject="198.51.100.9", limit=2, window_seconds=60)[0] is True
+    allowed, retry_after = store.hit_rate_limit(bucket="ip_auth", subject="198.51.100.9", limit=2, window_seconds=60)
+    assert allowed is False
+    assert retry_after >= 1
 
 
 def test_create_state_store_selection_and_fail_fast(monkeypatch, caplog):
@@ -242,20 +238,31 @@ def test_api_restart_preserves_pending_transfer_and_approves(client, monkeypatch
         set_state_store(original_store)
 
 
-def test_voice_login_rate_limit_in_state_store(client):
-    for _ in range(5):
-        r = client.post(
-            "/api/voice-login",
-            json={"username": "alice", "passphrase": "completely wrong voice phrase"},
+def test_rate_limit_counters_in_state_store():
+    store = get_state_store()
+    for _ in range(3):
+        allowed, retry_after = store.hit_rate_limit(
+            bucket="unit_test_bucket",
+            subject="198.51.100.1",
+            limit=3,
+            window_seconds=60,
         )
-        assert r.status_code == 200
-        assert r.json()["success"] is False
-        assert r.json()["message"] == "Voice passphrase not matched."
+        assert allowed is True
+        assert retry_after >= 1
 
-    blocked = client.post(
-        "/api/voice-login",
-        json={"username": "alice", "passphrase": "my voice is my secure password"},
+    allowed, retry_after = store.hit_rate_limit(
+        bucket="unit_test_bucket",
+        subject="198.51.100.1",
+        limit=3,
+        window_seconds=60,
     )
-    assert blocked.status_code == 200
-    assert blocked.json()["success"] is False
-    assert "Too many failed voice login attempts" in blocked.json()["message"]
+    assert allowed is False
+    assert retry_after >= 1
+
+    other_allowed, _ = store.hit_rate_limit(
+        bucket="unit_test_bucket",
+        subject="198.51.100.2",
+        limit=3,
+        window_seconds=60,
+    )
+    assert other_allowed is True

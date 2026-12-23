@@ -30,7 +30,6 @@ def _reg_payload(
         "name": name,
         "password": password,
         "mpin": mpin,
-        "voice_passphrase": "open my secure account now",
         "security_question": "What is your favorite book?",
         "security_answer": "Cosmos",
         "language": language,

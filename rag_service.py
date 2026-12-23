@@ -177,10 +177,10 @@ KNOWLEDGE_CHUNKS = [
         "doc_id": "kyc_and_fraud_protection",
         "category": "compliance",
         "title": "Login, Password & MPIN Help",
-        "content_en": "You can sign in with your password, Face Login, or Voice Login. To reset a forgotten password, click Forgot Password? on the login screen (or Reset Password when signed in), answer your security question, and choose a new password of 8 to 128 characters avoiding common passwords, sequences, or your name/username. After logging in, use Reset Voice Phrase or Enroll/Reset Face Scan with your security answer and 4-digit MPIN. Bank staff will NEVER ask for your password, MPIN, or OTP by phone or chat.",
-        "content_hi": "आप पासवर्ड, फेस लॉगिन (Face Login), या वॉयस लॉगिन (Voice Login) से साइन इन कर सकते हैं। भूला हुआ पासवर्ड बदलने के लिए लॉगिन स्क्रीन पर 'Forgot Password?' (या लॉगिन के बाद 'Reset Password') चुनें, अपने सुरक्षा प्रश्न का उत्तर दें, और 8 से 128 अक्षरों का नया मजबूत पासवर्ड सेट करें। लॉगिन के बाद आप सुरक्षा उत्तर और 4-अंकीय MPIN के जरिए वॉयस फ्रेज या फेस स्कैन भी रीसेट कर सकते हैं। बैंक कर्मचारी कभी भी फोन या चैट पर आपका पासवर्ड, MPIN या OTP नहीं मांगते।",
-        "content_mr": "तुम्ही पासवर्ड, फेस लॉगिन (Face Login), किंवा व्हॉइस लॉगिन (Voice Login) वापरून साइन इन करू शकता. विसरलेला पासवर्ड बदलण्यासाठी लॉगिन स्क्रीनवरील 'Forgot Password?' (किंवा लॉगिननंतर 'Reset Password') निवडा, तुमच्या सुरक्षा प्रश्नाचे उत्तर द्या, आणि 8 ते 128 अक्षरांचा नवीन मजबूत पासवर्ड सेट करा. लॉगिननंतर तुम्ही सुरक्षा उत्तर आणि 4-अंकी MPIN वापरून व्हॉइस फ्रेज किंवा फेस स्कॅन रीसेट करू शकता. बँकेचे कर्मचारी फोन किंवा चॅटवर कधीही तुमचा पासवर्ड, MPIN किंवा OTP विचारत नाहीत.",
-        "keywords": "forgot password reset password internet banking password login face login voice login reset voice phrase reset face scan पासवर्ड रीसेट भूला पासवर्ड कसा रीसेट विसरलेला पासवर्ड"
+        "content_en": "You can sign in with your password or Face Login (1:1 camera verification). To reset a forgotten password, click Forgot Password? on the login screen (or Reset Password when signed in), answer your security question, and choose a new password of 8 to 128 characters avoiding common passwords, sequences, or your name/username. After logging in, use Enroll/Reset Face Scan with your security answer and 4-digit MPIN. Bank staff will NEVER ask for your password, MPIN, or OTP by phone or chat.",
+        "content_hi": "आप पासवर्ड या फेस लॉगिन (Face Login) से साइन इन कर सकते हैं। भूला हुआ पासवर्ड बदलने के लिए लॉगिन स्क्रीन पर 'Forgot Password?' (या लॉगिन के बाद 'Reset Password') चुनें, अपने सुरक्षा प्रश्न का उत्तर दें, और 8 से 128 अक्षरों का नया मजबूत पासवर्ड सेट करें। लॉगिन के बाद आप सुरक्षा उत्तर और 4-अंकीय MPIN के जरिए फेस स्कैन भी रीसेट कर सकते हैं। बैंक कर्मचारी कभी भी फोन या चैट पर आपका पासवर्ड, MPIN या OTP नहीं मांगते।",
+        "content_mr": "तुम्ही पासवर्ड किंवा फेस लॉगिन (Face Login) वापरून साइन इन करू शकता. विसरलेला पासवर्ड बदलण्यासाठी लॉगिन स्क्रीनवरील 'Forgot Password?' (किंवा लॉगिननंतर 'Reset Password') निवडा, तुमच्या सुरक्षा प्रश्नाचे उत्तर द्या, आणि 8 ते 128 अक्षरांचा नवीन मजबूत पासवर्ड सेट करा. लॉगिननंतर तुम्ही सुरक्षा उत्तर आणि 4-अंकी MPIN वापरून फेस स्कॅन रीसेट करू शकता. बँकेचे कर्मचारी फोन किंवा चॅटवर कधीही तुमचा पासवर्ड, MPIN किंवा OTP विचारत नाहीत.",
+        "keywords": "forgot password reset password internet banking password login face login reset face scan पासवर्ड रीसेट भूला पासवर्ड कसा रीसेट विसरलेला पासवर्ड"
     },
 
     # --- Branches & Contacts (Granular Chunks) ---
@@ -188,9 +188,9 @@ KNOWLEDGE_CHUNKS = [
         "doc_id": "branches_and_contacts",
         "category": "branches",
         "title": "Pune IT Park Branch & Address",
-        "content_en": "Pune Branch Address: Plot 18, Fergusson College Road (FC Road), Deccan Gymkhana, Shivajinagar, Pune, Maharashtra 411004. IFSC Code: NIDH0002001. MICR: 411892003. Services: Voice biometric kiosks, SME & Startup lending desk, NRI banking.",
-        "content_hi": "पुणे शाखा पता: प्लॉट 18, फर्ग्यूसन कॉलेज रोड (FC Road), डेक्कन जिमखाना, शिवाजीनगर, पुणे, महाराष्ट्र 411004। IFSC कोड: NIDH0002001। सुविधाएं: वॉयस बायोमेट्रिक कियोस्क, एसएमई एवं स्टार्टअप डेस्क, एनआरआई बैंकिंग।",
-        "content_mr": "पुणे शाखा पत्ता: प्लॉट 18, फर्ग्युसन कॉलेज रोड (FC Road), डेक्कन जिमखाना, शिवाजीनगर, पुणे, महाराष्ट्र 411004. IFSC कोड: NIDH0002001. सेवा: व्हॉइस बायोमेट्रिक किऑस्क, एसएमई आणि स्टार्टअप डेस्क, अनिवासी भारतीय (NRI) बँकिंग.",
+        "content_en": "Pune Branch Address: Plot 18, Fergusson College Road (FC Road), Deccan Gymkhana, Shivajinagar, Pune, Maharashtra 411004. IFSC Code: NIDH0002001. MICR: 411892003. Services: Digital self-service kiosks, SME & Startup lending desk, NRI banking.",
+        "content_hi": "पुणे शाखा पता: प्लॉट 18, फर्ग्यूसन कॉलेज रोड (FC Road), डेक्कन जिमखाना, शिवाजीनगर, पुणे, महाराष्ट्र 411004। IFSC कोड: NIDH0002001। सुविधाएं: डिजिटल स्वयं-सेवा कियोस्क, एसएमई एवं स्टार्टअप डेस्क, एनआरआई बैंकिंग।",
+        "content_mr": "पुणे शाखा पत्ता: प्लॉट 18, फर्ग्युसन कॉलेज रोड (FC Road), डेक्कन जिमखाना, शिवाजीनगर, पुणे, महाराष्ट्र 411004. IFSC कोड: NIDH0002001. सेवा: डिजिटल स्वयं-सेवा किऑस्क, एसएमई आणि स्टार्टअप डेस्क, अनिवासी भारतीय (NRI) बँकिंग.",
         "keywords": "pune branch address ifsc fc road deccan gymkhana shivajinagar pune branch location pune pune शाखा पत्ता आयएफएससी एफसी रोड डेक्कन जिमखाना शिवाजीनगर पुणे शाखा पुण्याची शाखा पुण्यात"
     },
     {

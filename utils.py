@@ -35,41 +35,6 @@ def transliterate_devanagari(text: str) -> str:
     }
     return "".join(char_map.get(c, c) for c in text)
 
-def check_passphrase_similarity(registered: str, spoken: str) -> bool:
-    if not registered or not spoken:
-        return False
-        
-    # Clean and normalize strings
-    reg_clean = re.sub(r"[^\w\s]", "", registered.lower()).strip()
-    spk_clean = re.sub(r"[^\w\s]", "", spoken.lower()).strip()
-    
-    # Enforce minimum length on spoken passphrase to avoid single-word / fragment logins
-    if len(spk_clean) < 6:
-        return False
-        
-    # 1. Exact match or spoken sentence contains full registered passphrase
-    # (Notice: dropped `spk_clean in reg_clean` which allowed matching single word fragments like "my")
-    if reg_clean == spk_clean or reg_clean in spk_clean:
-        return True
-        
-    # 2. Word overlap (Jaccard similarity on unique words)
-    reg_words = set(reg_clean.split())
-    spk_words = set(spk_clean.split())
-    
-    if reg_words and spk_words and len(spk_words) >= 2:
-        intersection = reg_words.intersection(spk_words)
-        jaccard_ratio = len(intersection) / len(reg_words)
-        if jaccard_ratio >= 0.75:
-            return True
-            
-    # 3. Character sequence similarity (difflib SequenceMatcher ratio)
-    import difflib
-    char_ratio = difflib.SequenceMatcher(None, reg_clean, spk_clean).ratio()
-    if char_ratio >= 0.75:
-        return True
-        
-    return False
-
 _DEVANAGARI_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
 
 
@@ -433,45 +398,76 @@ from argon2.exceptions import VerifyMismatchError
 # Initialize global PasswordHasher for Argon2id
 ph = PasswordHasher()
 
-def hash_credential(plain_val: str) -> str:
+_VALID_CREDENTIAL_KINDS = {"password", "mpin", "answer"}
+
+
+def _normalize_for_credential_kind(val: str, kind: str) -> str:
+    if kind not in _VALID_CREDENTIAL_KINDS:
+        raise ValueError(f"Unsupported credential kind: {kind!r}")
+    norm = unicodedata.normalize("NFKC", val.strip())
+    if kind == "answer":
+        return norm.lower()
+    return norm
+
+
+def hash_credential(plain_val: str, kind: str = "password") -> str:
     """
-    Normalises via Unicode NFKC and hashes a plain text credential using Argon2id.
+    Normalises via Unicode NFKC (and lowercase when kind=='answer') and hashes using Argon2id.
     """
     if not plain_val:
         return ""
-    norm = unicodedata.normalize("NFKC", plain_val.strip())
+    norm = _normalize_for_credential_kind(plain_val, kind)
     return ph.hash(norm)
 
-def verify_credential(entered_val: str, stored_val: str, on_success_callback=None) -> bool:
+
+def verify_credential(
+    entered_val: str,
+    stored_val: str,
+    kind: str = "password",
+    on_success_callback=None,
+) -> bool:
     """
-    Verifies an entered plain text credential against a stored value (NFKC-normalised).
-    Supports auto-migration from legacy plaintext values.
-    
-    If verification succeeds and the stored value is legacy plaintext, 
-    the callback 'on_success_callback(hashed_value)' is triggered to persist the hash.
+    Verifies an entered credential against a stored value (Argon2id or legacy plaintext).
+    Passwords and MPINs compare strictly case-sensitively; security answers compare
+    case-insensitively across both legacy plaintext and Argon2id hashes.
     """
+    if kind not in _VALID_CREDENTIAL_KINDS:
+        raise ValueError(f"Unsupported credential kind: {kind!r}")
     if not entered_val or not stored_val:
         return False
-        
-    entered_clean = unicodedata.normalize("NFKC", entered_val.strip())
-    stored_clean = stored_val.strip()
-    
-    # 1. Check if the stored value is an Argon2id hash
+
+    entered_exact = unicodedata.normalize("NFKC", entered_val.strip())
+    entered_clean = _normalize_for_credential_kind(entered_val, kind)
+    stored_clean = unicodedata.normalize("NFKC", stored_val.strip())
+
+    # 1. Argon2id hash verification
     if stored_clean.startswith("$argon2id$"):
         try:
             ph.verify(stored_clean, entered_clean)
             return True
         except VerifyMismatchError:
+            # Backward compatibility for pre-Phase-8 answer hashes created without .lower()
+            if kind == "answer" and entered_exact != entered_clean:
+                try:
+                    ph.verify(stored_clean, entered_exact)
+                    return True
+                except VerifyMismatchError:
+                    return False
+                except Exception as e:
+                    print(f"Argon2 verification error: {e}")
+                    return False
             return False
         except Exception as e:
             print(f"Argon2 verification error: {e}")
             return False
-            
-    # 2. Legacy Plaintext Fallback (Case-insensitive check for answers, case-sensitive otherwise)
-    is_match = (entered_clean == stored_clean) or (entered_clean.lower() == stored_clean.lower())
-    
+
+    # 2. Legacy plaintext fallback (case-insensitive ONLY for security answers)
+    if kind == "answer":
+        is_match = entered_clean == stored_clean.lower()
+    else:
+        is_match = entered_exact == stored_clean
+
     if is_match:
-        # Auto-migrate: hash the plaintext and execute the callback to update the database
         if on_success_callback:
             try:
                 hashed = ph.hash(entered_clean)
@@ -480,7 +476,7 @@ def verify_credential(entered_val: str, stored_val: str, on_success_callback=Non
             except Exception as e:
                 print(f"Auto-migration hash save warning: {e}")
         return True
-        
+
     return False
 
 
@@ -633,7 +629,13 @@ def _check_credential_with_lockout(
         )
 
     stored_val = getattr(user, credential_key, None)
-    if not stored_val or not verify_credential(entered_val, stored_val, on_success_callback=on_success_callback):
+    cred_kind = "answer" if credential_key == "security_answer" else "mpin"
+    if not stored_val or not verify_credential(
+        entered_val,
+        stored_val,
+        kind=cred_kind,
+        on_success_callback=on_success_callback,
+    ):
         new_failures = _register_credential_failure(session, user.username, credential_key, max_failures, lock_minutes)
         if new_failures >= max_failures:
             refreshed = session.exec(select(UserTable).where(UserTable.username == user.username)).first()
@@ -715,11 +717,12 @@ def check_answer_with_lockout(
     user: UserTable,
     entered_answer: str,
     on_success_callback=None,
+    mismatch_detail: str = "Incorrect username or security answer.",
 ) -> None:
     """
     Verifies a user's security answer with shared per-account lockout enforcement.
     Raises HTTPException(423) if locked or if this failure triggers a lock,
-    or HTTPException(400, "Incorrect username or security answer.") on mismatch.
+    or HTTPException(400, mismatch_detail) on mismatch.
     Resets the failure counter on success.
     """
     _check_credential_with_lockout(
@@ -730,7 +733,7 @@ def check_answer_with_lockout(
         max_failures=ANSWER_MAX_FAILURES,
         lock_minutes=ANSWER_LOCK_MINUTES,
         locked_prefix="Too many attempts.",
-        mismatch_detail="Incorrect username or security answer.",
+        mismatch_detail=mismatch_detail,
         on_success_callback=on_success_callback,
     )
 

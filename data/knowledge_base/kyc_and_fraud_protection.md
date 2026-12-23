@@ -26,7 +26,7 @@
 
 ## 3. Cards, Login & Credential Safety
 * **Debit & Credit Cards**: NidhiVani AI operates as an ultra-modern, digital-first conversational branch. NidhiVani AI **does not issue physical plastic debit or credit cards**. All transactions are authorized via biometrics, UPI rails, or secure online transfers.
-* **Login, Password & MPIN Help**: Customers can sign in with a password, **Face Login** (1:1 camera verification), or **Voice Login** (voice passphrase). To reset a forgotten password, click **Forgot Password?** on the login screen (or **Reset Password** in your profile menu), answer your security question, and set a new password of 8 to 128 characters (avoiding common passwords, repeated or sequential characters, and your name or username). Once signed in, you can also update your voice passphrase (**Reset Voice Phrase**) or re-enrol your face scan (**Enroll/Reset Face Scan**) using your security answer and 4-digit MPIN.
-* **Phishing & Credential Safety**: Bank representatives will **NEVER** ask for your MPIN, one-time passwords (OTP), login passwords, or biometric passphrase by phone or chat. Never share your 4-digit MPIN with anyone.
+* **Login, Password & MPIN Help**: Customers can sign in with a password or **Face Login** (1:1 camera verification with passive liveness). To reset a forgotten password, click **Forgot Password?** on the login screen (or **Reset Password** in your profile menu), answer your security question, and set a new password of 8 to 128 characters (avoiding common passwords, repeated or sequential characters, and your name or username). Once signed in, you can re-enrol your face scan (**Enroll/Reset Face Scan**) using your security answer and 4-digit MPIN.
+* **Phishing & Credential Safety**: Bank representatives will **NEVER** ask for your MPIN, one-time passwords (OTP), or login passwords by phone or chat. Never share your 4-digit MPIN with anyone.
 
-Last updated: 2026-12-22
+Last updated: 2026-12-23

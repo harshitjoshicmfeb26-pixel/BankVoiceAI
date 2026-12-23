@@ -7,17 +7,15 @@ MoneyInput = Union[Decimal, int, float, str]
 class LoginRequest(BaseModel):
     username: str
     password: str
+    language: Optional[str] = "en-in"
 
 class RegisterRequest(BaseModel):
     username: str
     password: str
     name: str
-    voice_passphrase: str
     mpin: str
     initial_savings: MoneyInput = 1000
     initial_checking: MoneyInput = 500
-    voice_audio_base64: Optional[str] = None
-    voice_audio_mime: Optional[str] = None
     security_question: Optional[str] = None
     security_answer: Optional[str] = None
     face_image_base64: Optional[str] = None
@@ -26,14 +24,7 @@ class RegisterRequest(BaseModel):
 class FaceLoginRequest(BaseModel):
     username: str
     frames: list[str] = Field(..., min_length=1, max_length=5)
-
-
-
-class VoiceLoginRequest(BaseModel):
-    username: Optional[str] = None
-    passphrase: str
-    voice_audio_base64: Optional[str] = None
-    voice_audio_mime: Optional[str] = None
+    language: Optional[str] = "en-in"
 
 class ChatRequest(BaseModel):
     message: str
@@ -65,17 +56,10 @@ class FacePaymentApproveRequest(BaseModel):
 class CancelPendingTransferRequest(BaseModel):
     pending_id: str
 
-class ResetVoiceRequest(BaseModel):
-    username: str
-    security_answer: str
-    mpin: str
-    new_voice_phrase: str
-    voice_audio_base64: Optional[str] = None
-    voice_audio_mime: Optional[str] = None
-
 class ResetFaceRequest(BaseModel):
     username: str
     security_answer: str
     mpin: str
     face_image_base64: str
+    language: Optional[str] = "en-in"
 

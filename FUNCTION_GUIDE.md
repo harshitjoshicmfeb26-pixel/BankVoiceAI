@@ -4,32 +4,15 @@ This guide is designed to help you explain the inner workings of the codebase to
 
 ---
 
-## 🔐 1. Authentication & Voice Biometric Verification
+## 🔐 1. Authentication & Biometric Verification
 
-### `voice_login_endpoint(request, session)`
+### `login_endpoint` and `face_login_endpoint`
 * **Location**: `routers/auth.py`
-* **Why it is used**: Authenticates users using a combination of a spoken voice passphrase, username (optional), and voice print biometrics.
-* **What it does**: 
-  - Validates the passphrase matches the user's registered voice passphrase.
-  - If a recorded voice print exists for the user, it verifies the speaker's voice using the Gemini API.
-  - If no voice print exists (e.g. legacy/dummy accounts), it gracefully falls back to passphrase verification alone so they can still log in.
-* **Flow**:
-  1. Retrieve the user profile from the database matching the username (or loops through all users to find a matching passphrase if no username is typed).
-  2. Call `check_passphrase_similarity` to see if what the user said matches their registered passphrase.
-  3. Look in the `voices/` directory for an enrolled print (`voices/{username}_enroll.webm` or `.wav`).
-  4. **If found**: Decodes the base64 audio payload from the request, reads the enrolled file, and calls the `gemini-3.6-flash` model with both audio clips.
-  5. Ask the model: *"Compare the speaker's voice... Are they the same person? Respond 'Yes' or 'No'"*.
-  6. **If Gemini rate limits/fails**: Resiliently logs a warning and falls back to passphrase similarity approval to prevent lockout.
-  7. Return success or failure response.
+* **Why it is used**: Authenticates users via Argon2id password verification (`POST /api/login`) or 1:1 face verification (`POST /api/face-login` with YuNet + SFace embeddings and `MiniFASNet` passive liveness). Both return uniform, non-enumerating responses on unknown usernames or wrong secrets and are protected by per-user and per-IP rate limits in Redis/state store.
 
-### `check_passphrase_similarity(registered, spoken)`
-* **Location**: `utils.py`
-* **Why it is used**: Validates that the spoken phrase matches the registered passphrase, accounting for transcription inaccuracies or small verbal changes.
-* **What it does**: Cleans both strings and performs three sequential matching tests:
-  1. **Direct Match**: Exact string or substring match.
-  2. **Jaccard Word Similarity**: Measures the word overlap ratio (succeeds if $\ge 70\%$ unique word match).
-  3. **Character Sequence Ratio**: Uses python's `difflib.SequenceMatcher` to measure character-by-character similarity (succeeds if $\ge 70\%$).
-* **Flow**: Input $\rightarrow$ Strip punctuation/lowercase $\rightarrow$ Direct match check $\rightarrow$ Jaccard word set calculation $\rightarrow$ SequenceMatcher comparison $\rightarrow$ Boolean result.
+### `reset_face_endpoint` and `reset_password_endpoint`
+* **Location**: `routers/auth.py`
+* **Why it is used**: Lets users reset their forgotten password or re-enrol their face scan after passing shared security-answer and/or MPIN lockout checks (`utils.verify_credential` with explicit `kind="answer"` / `kind="mpin"`).
 
 ---
 
