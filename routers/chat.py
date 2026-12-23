@@ -76,6 +76,33 @@ _ENGLISH_PIN_KEYWORD_RE = re.compile(r"\b(?:pin|mpin|password|otp)\b")
 _DEVANAGARI_PIN_KEYWORDS = {"पिन", "पासवर्ड"}
 _PIN_DIGITS_RE = re.compile(r"(?<!\d)\d{4,6}(?!\d)")
 _TOKEN_EXTRACT_RE = re.compile(r"[^\s!\"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~।॥‘’“”]+")
+_TRANSFER_SUCCESS_KEY_BY_AUTH_METHOD = {
+    "face": "transfer_success_face",
+    "face+mpin": "transfer_success_face_mpin",
+    "mpin": "transfer_success",
+}
+
+
+def _build_transfer_success_message(
+    auth_method: str,
+    lang: str,
+    *,
+    amount_paise: int,
+    recipient_name: str,
+    source: str,
+    new_balance_paise: int,
+) -> str:
+    msg_key = _TRANSFER_SUCCESS_KEY_BY_AUTH_METHOD.get(auth_method)
+    if not msg_key:
+        raise ValueError(f"Unsupported transfer auth_method: {auth_method!r}")
+    return get_translated_message(
+        msg_key,
+        lang,
+        amount=paise_to_rupees_str(amount_paise, symbol="", grouping=False),
+        recipient_name=recipient_name,
+        source=source,
+        new_balance=paise_to_rupees_str(new_balance_paise, symbol="", grouping=False),
+    )
 
 
 def _contains_sensitive_pin(message: str) -> bool:
@@ -520,6 +547,7 @@ async def chat_endpoint(
                         amount_paise = int(tx_info["amount_paise"])
                         source = tx_info["source_account"]
 
+                        chat_auth_method = "mpin"
                         try:
                             result = execute_transfer(
                                 session=session,
@@ -528,22 +556,22 @@ async def chat_endpoint(
                                 amount_paise=amount_paise,
                                 source_account=source,
                                 channel="voice",
-                                auth_method="mpin",
+                                auth_method=chat_auth_method,
                             )
-                            response_text = get_translated_message(
-                                "transfer_success",
+                            response_text = _build_transfer_success_message(
+                                chat_auth_method,
                                 effective_language,
-                                amount=paise_to_rupees_str(amount_paise, symbol="", grouping=False),
+                                amount_paise=amount_paise,
                                 recipient_name=result["recipient_name"],
                                 source=source,
-                                new_balance=paise_to_rupees_str(result["new_balance_paise"], symbol="", grouping=False),
+                                new_balance_paise=result["new_balance_paise"],
                             )
                             payment_auth.log_payment_approval(
                                 username=username,
                                 amount_paise=amount_paise,
                                 channel="voice",
                                 required=tx_required,
-                                method_used="mpin",
+                                method_used=chat_auth_method,
                                 identity_result="n/a",
                                 liveness_result="n/a",
                                 best_similarity=None,
@@ -558,7 +586,7 @@ async def chat_endpoint(
                                 channel="voice",
                                 request=http_request,
                                 details={
-                                    "method": "mpin",
+                                    "method": chat_auth_method,
                                     "amount_paise": amount_paise,
                                     "recipient": recipient_uname,
                                     "channel": "voice",
@@ -1605,13 +1633,13 @@ async def approve_pending_transfer_with_face(
         )
         raise HTTPException(status_code=400, detail=str(e))
 
-    response_text = get_translated_message(
-        "transfer_success",
+    response_text = _build_transfer_success_message(
+        auth_method,
         lang,
-        amount=paise_to_rupees_str(amount_paise, symbol="", grouping=False),
+        amount_paise=amount_paise,
         recipient_name=result["recipient_name"],
         source=source,
-        new_balance=paise_to_rupees_str(result["new_balance_paise"], symbol="", grouping=False),
+        new_balance_paise=result["new_balance_paise"],
     )
     store.append_chat_messages(username, AIMessage(content=response_text))
 

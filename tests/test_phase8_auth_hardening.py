@@ -502,3 +502,125 @@ def test_phase8_migration_scripts_idempotent():
             assert verify_credential("MUMBAI", row["security_answer"], kind="answer") is True
         finally:
             mig_engine.dispose()
+
+
+# ---------------------------------------------------------------------------
+# Approval wording matches real auth_method (face / face+mpin / mpin)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "lang,expected_face_prefix,expected_face_mpin_prefix,expected_mpin_prefix",
+    [
+        ("en-in", "Face verified.", "Face and MPIN verified.", "MPIN verified successfully."),
+        ("hi-in", "चेहरा सत्यापित हो गया।", "चेहरा और एमपीआईएन सत्यापित हो गए।", "एमपीआईएन सफलतापूर्वक सत्यापित किया गया।"),
+    ],
+)
+def test_transfer_approval_message_matches_real_auth_method(
+    client,
+    monkeypatch,
+    lang,
+    expected_face_prefix,
+    expected_face_mpin_prefix,
+    expected_mpin_prefix,
+):
+    from types import SimpleNamespace
+    import face_verification
+    from models import TransactionTable
+
+    with Session(engine) as session:
+        alice = session.exec(select(UserTable).where(UserTable.username == "alice")).first()
+        alice.savings_balance_paise = 2000000  # Rs 20,000
+        alice.face_embedding = [1.0] + [0.0] * 127
+        alice.face_model_version = SFACE_MODEL_VERSION
+        session.add(alice)
+        session.commit()
+
+    async def _ok_face(*_args, **_kwargs):
+        return SimpleNamespace(
+            identity_passed=True,
+            liveness_passed=True,
+            best_similarity=0.9,
+            liveness_score=0.95,
+            reason="ok",
+            timings={"total_ms": 1.0},
+            threshold=0.35,
+            enforce=True,
+            liveness_min=0.5,
+            image_size=(640, 480),
+            avg_brightness=120.0,
+            best_box_w=160,
+            real_scores=[0.95],
+        )
+
+    monkeypatch.setattr(face_verification, "verify_face_frames", _ok_face)
+    monkeypatch.setattr(chat_router, "client", None)
+
+    token = _login(client).json()["token"]
+    frame = _dummy_face_b64()
+
+    # 1. Face-only transfer (<= Rs 5,000)
+    p1 = client.post(
+        "/api/chat",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"username": "alice", "message": "send 200 to bob", "language": lang},
+    ).json()
+    assert p1["required_approval"] == "face"
+    r1 = client.post(
+        "/api/transfers/approve-face",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"pending_id": p1["pending_id"], "frames": [frame], "confirmed": True},
+    )
+    assert r1.status_code == 200
+    body1 = r1.json()
+    assert body1["auth_method"] == "face"
+    assert body1["response"].startswith(expected_face_prefix)
+    assert "MPIN" not in body1["response"] and "एमपीआईएन" not in body1["response"]
+
+    # 2. Face + MPIN transfer (> Rs 5,000)
+    p2 = client.post(
+        "/api/chat",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"username": "alice", "message": "send 6000 to bob", "language": lang},
+    ).json()
+    assert p2["required_approval"] == "face+mpin"
+    r2 = client.post(
+        "/api/transfers/approve-face",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"pending_id": p2["pending_id"], "frames": [frame], "mpin": "1111", "confirmed": True},
+    )
+    assert r2.status_code == 200
+    body2 = r2.json()
+    assert body2["auth_method"] == "face+mpin"
+    assert body2["response"].startswith(expected_face_mpin_prefix)
+
+    # 3. Typed MPIN fallback in chat
+    p3 = client.post(
+        "/api/chat",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"username": "alice", "message": "send 100 to bob", "language": lang},
+    ).json()
+    assert p3["pending_transfer"] is True
+    r3 = client.post(
+        "/api/chat",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"username": "alice", "message": "1111", "language": lang},
+    )
+    assert r3.status_code == 200
+    body3 = r3.json()
+    assert body3["pending_transfer"] is False
+    assert body3["response"].startswith(expected_mpin_prefix)
+
+    # Verify ledger auth_method matches the wording order
+    with Session(engine) as session:
+        debits = session.exec(
+            select(TransactionTable)
+            .where(TransactionTable.username == "alice", TransactionTable.type.ilike("debit"))
+            .order_by(TransactionTable.id.desc())
+            .limit(3)
+        ).all()
+        assert [d.auth_method for d in debits] == ["mpin", "face+mpin", "face"]
+
+    # Private voice mode spoken cues remain intact in static/app.js
+    js = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+    assert "'pm-cue-done-private': 'Payment done.'" in js
